@@ -87,6 +87,12 @@ APK to GitHub Releases via CI (`.github/workflows/release.yml`); add the
   special thanks for the key insight that Google Maps' turn-by-turn guidance
   can be read locally from its navigation notifications, no API or network
   needed. The Maps → cluster pipeline in this app follows that idea.
+- **[REA — Reverse Engineer Anything](https://github.com/morluto/rea)** —
+  the agent-driven reverse-engineering toolkit used to take the official Hero
+  app apart: APK inspection, Dalvik-level method decompilation, and
+  evidence-tagged analysis. The protocol specs in `docs/` (including the raw
+  Dalvik verification that corrected misleading decompiler output for the
+  battery-bucket logic) were produced with REA over headless JADX.
 - The Hero Xpulse 210 owner community — for the bike worth reverse-engineering.
 
 ## License
