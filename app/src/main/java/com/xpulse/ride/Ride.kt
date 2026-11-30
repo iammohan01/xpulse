@@ -177,12 +177,96 @@ object Ride {
     fun received(command: Protocol.Console?, bytes: ByteArray) {
         val title = Protocol.describe(bytes)
         Log.d(TAG, "<- $title · ${Protocol.printable(bytes)}")
+        watchStatusFrame(bytes)
+        archiveUniqueFrame(bytes)
         record(Dir.IN, title, both(bytes))
     }
 
     fun note(title: String, detail: String) {
         Log.d(TAG, "$title · $detail")
         record(Dir.NOTE, title, detail)
+    }
+
+    // ----- status-frame watch ------------------------------------------------
+    //
+    // The cluster sends a six-byte frame (command 0) about every 0.6 s. In
+    // every early capture it was identical (params 32 65), so its meaning is
+    // unknown. The watch below keeps every distinct payload and reports when
+    // it changes, so the next captures can be tied to what the bike was doing.
+
+    /** Every distinct status-frame payload seen this session, in order. */
+    val statusVariants = MutableStateFlow<List<String>>(emptyList())
+
+    private var lastStatusHex: String? = null
+    private var statusSeen = 0
+
+    /** Called for every inbound frame; only command-0 frames are tracked. */
+    fun watchStatusFrame(bytes: ByteArray) {
+        val frame = Protocol.parse(bytes) ?: return
+        if (frame.command != 0) return
+        statusSeen++
+        val hex = Protocol.hex(bytes)
+        if (hex != lastStatusHex) {
+            val before = lastStatusHex
+            lastStatusHex = hex
+            if (hex !in statusVariants.value) {
+                statusVariants.value = statusVariants.value + hex
+            }
+            note(
+                "Status frame changed",
+                "${if (before == null) "first seen" else "was $before"} → now $hex · #$statusSeen this session",
+            )
+        }
+    }
+
+    // ----- unique frame archive ---------------------------------------------
+    //
+    // Every distinct inbound frame the cluster has ever sent, persisted to
+    // filesDir/logs/unique-frames.log as it is seen. Unlike xpulse.log this is
+    // append-only: never rotated, never trimmed, so the archive survives until
+    // the app is uninstalled. The first sighting of each payload records the
+    // raw hex; later sightings just bump a counter in memory.
+
+    data class UniqueFrame(val hex: String, val firstSeenAt: Long, val label: String)
+
+    /** All distinct inbound frames ever archived, loaded at startup. */
+    val uniqueFrames = MutableStateFlow<List<UniqueFrame>>(emptyList())
+
+    @Volatile
+    private var uniqueFile: File? = null
+
+    private fun attachUniqueArchive(context: Context) {
+        val file = File(File(context.filesDir, "logs").apply { mkdirs() }, "unique-frames.log")
+        uniqueFile = file
+        if (!file.exists()) return
+        runCatching {
+            val loaded = file.readLines().mapNotNull { line ->
+                // epochMillis \t hex \t label
+                val parts = line.split('\t')
+                if (parts.size >= 2) {
+                    UniqueFrame(
+                        hex = parts[1],
+                        firstSeenAt = parts[0].toLongOrNull() ?: 0L,
+                        label = parts.getOrElse(2) { "" },
+                    )
+                } else null
+            }
+            uniqueFrames.value = loaded
+        }
+    }
+
+    /** Called for every inbound frame; archives payloads never seen before. */
+    private fun archiveUniqueFrame(bytes: ByteArray) {
+        val hex = Protocol.hex(bytes)
+        if (uniqueFrames.value.any { it.hex == hex }) return
+        val entry = UniqueFrame(hex, System.currentTimeMillis(), Protocol.describe(bytes))
+        uniqueFrames.value = uniqueFrames.value + entry
+        uniqueFile?.let { file ->
+            runCatching {
+                file.appendText("${entry.firstSeenAt}\t${entry.hex}\t${entry.label}\n")
+            }
+        }
+        note("New unique frame archived", "$hex · ${entry.label} · #${uniqueFrames.value.size} in archive")
     }
 
     // ----- trip recording ---------------------------------------------------
@@ -292,6 +376,7 @@ object Ride {
     fun load(context: Context) {
         appContext = context.applicationContext
         attachLogFile(context)
+        attachUniqueArchive(context)
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         mapsNavigationEnabled.value = p.getBoolean("mapsNavigation", false)
         devViewEnabled.value = p.getBoolean("devView", false)

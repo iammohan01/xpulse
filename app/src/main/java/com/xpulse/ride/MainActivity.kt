@@ -149,6 +149,8 @@ class MainActivity : ComponentActivity() {
                 Ride.note("No log", "nothing recorded yet")
                 return
             }
+            // logFiles() includes the unique-frame archive (it lives in the
+            // same directory), so the share bundle carries it automatically.
             runCatching {
                 val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
                     .format(java.util.Date())
@@ -246,6 +248,41 @@ class MainActivity : ComponentActivity() {
             Ride.mapsNavigation.value = update
             Ride.hooks?.mapsNavigation(update)
                 ?: Ride.note("Simulated nav", "link service unavailable; frame not sent")
+        }
+
+        override fun scanForTcu() {
+            Ride.note("TCU scan", "20 s scan for the Hero Connect service; ignition must be on")
+            val seen = mutableSetOf<String>()
+            // Any advertisement carrying the TCU service UUID settles the
+            // question; a blank result after 20 s means no TCU is shouting.
+            val started = scanner.start(
+                onFound = { device ->
+                    if (seen.add(device.mac)) {
+                        val services = scanner.lastServices(device.mac)
+                        val tcu = services.any {
+                            it.toString().startsWith("0010676e", ignoreCase = true)
+                        }
+                        if (tcu) {
+                            Ride.note("TCU FOUND", "${device.name} · ${device.mac}")
+                        } else if (services.isNotEmpty()) {
+                            Ride.note(
+                                "Device seen",
+                                "${device.name} · ${device.mac} · services=${services.joinToString { it.toString().take(8) }}",
+                            )
+                        }
+                    }
+                },
+                onFailed = { reason -> Ride.note("TCU scan failed", reason) },
+            )
+            Ride.note("TCU scan running", "started=$started")
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                scanner.stop()
+                Ride.scanning.value = false
+                Ride.note(
+                    "TCU scan done",
+                    "${seen.size} device(s) heard; ${if (seen.isEmpty()) "nothing at all — is ignition on?" else "no TCU service among them"}",
+                )
+            }, 20_000L)
         }
 
         override fun askPermissions() = askFor.launch(required())

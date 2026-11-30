@@ -85,6 +85,7 @@ interface Host {
     fun shareTripGpx(fileName: String)
     fun openTripGpx(fileName: String)
     fun simulateNavigation(direction: String, label: String)
+    fun scanForTcu()
     fun askPermissions()
     fun openAppSettings()
     fun missingPermissions(): List<String>
@@ -666,6 +667,8 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
     val preview by Ride.mapsNotificationPreview.collectAsState()
     val log by Ride.log.collectAsState()
     val link by Ride.link.collectAsState()
+    val statusVariants by Ride.statusVariants.collectAsState()
+    val uniqueFrames by Ride.uniqueFrames.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         AppBar(
@@ -682,6 +685,55 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
                 .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            SectionLabel("UNIQUE FRAMES · ${uniqueFrames.size} ARCHIVED")
+            Panel {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Every distinct frame the cluster has ever sent, kept in a permanent on-device archive (survives app restarts; only an uninstall clears it). New payloads are added the first time they appear.",
+                        color = Ink.Dim, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
+                    uniqueFrames.takeLast(20).reversed().forEach { f ->
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(f.hex, color = Ink.Text, fontFamily = Mono, fontSize = MonoSmall)
+                            Text(
+                                "${FrameLog.stamp(f.firstSeenAt)} · ${f.label}",
+                                color = Ink.Faint, fontSize = 11.sp,
+                            )
+                        }
+                    }
+                    if (uniqueFrames.size > 20) {
+                        Text(
+                            "…and ${uniqueFrames.size - 20} older. Full archive: share the ride log.",
+                            color = Ink.Faint, fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+
+            SectionLabel("STATUS FRAME · ${statusVariants.size} VARIANT${if (statusVariants.size == 1) "" else "S"}")
+            Panel {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "The cluster's 0.6 s keep-alive, command 0. A change here is the clue to what it means: ride, press buttons, switch screens, kill the engine — a new variant is logged the moment it appears.",
+                        color = Ink.Dim, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
+                    statusVariants.forEach { hex ->
+                        Text(hex, color = Ink.Text, fontFamily = Mono, fontSize = MonoSmall)
+                    }
+                }
+            }
+
+            SectionLabel("TCU SCAN")
+            Panel {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Live bike telemetry (speed, fuel) would come from the Hero Connect TCU — a separate BLE peripheral from the cluster, present only on bikes with the hardware. Scans 20 s for its service UUID.",
+                        color = Ink.Dim, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
+                    Filled("Scan for TCU (20 s)", height = 42) { host.scanForTcu() }
+                }
+            }
+
             SectionLabel("SIMULATE A MANEUVER")
             Panel {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -753,7 +805,7 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
                     }
                     log.takeLast(30).forEach { e ->
                         Text(
-                            "${FrameLog.stamp(e.time)} ${e.dir.glyph} ${e.title}${if (e.count > 1) " ×${e.count}" else ""}",
+                            "${FrameLog.stamp(e.time)} ${e.dir.glyph} ${e.title}${if (e.count > 1) " ×${e.count}" else ""}${if (e.detail.isNotBlank()) " · ${e.detail}" else ""}",
                             color = when (e.dir) {
                                 com.xpulse.ride.Dir.OUT -> Ink.Text
                                 com.xpulse.ride.Dir.IN -> Ink.Inbound

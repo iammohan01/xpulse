@@ -22,6 +22,12 @@ class Scanner(private val context: Context) {
         adapter?.getRemoteDevice(mac)
     }.getOrNull()
 
+    /** Service UUIDs from the last advertisement seen for [mac], if any. */
+    fun lastServices(mac: String): List<java.util.UUID> =
+        lastSeen[mac]?.serviceUuids.orEmpty().map { it.uuid }
+
+    private val lastSeen = mutableMapOf<String, android.bluetooth.le.ScanRecord>()
+
     /**
      * Scans with no filter on purpose.
      *
@@ -76,6 +82,7 @@ class Scanner(private val context: Context) {
     }
 
     private fun ScanResult.toFound(): Found {
+        scanRecord?.let { lastSeen[device.address] = it }
         val advertised = runCatching { scanRecord?.deviceName }.getOrNull()
         val bonded = runCatching { device.name }.getOrNull()
         val name = advertised ?: bonded
