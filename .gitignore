@@ -1,0 +1,16 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+.kotlin/
+*.iml
+.idea/
+
+# Signing material never leaves the machine
+keystore.properties
+*.jks
+*.keystore
+
+# OS noise
+.DS_Store
