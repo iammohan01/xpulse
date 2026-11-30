@@ -78,7 +78,7 @@ APK to GitHub Releases via CI (`.github/workflows/release.yml`); add the
 
 ## Credits & thanks
 
-- **[Knight](https://github.com/iammohan01/knight)** — the sister project this
+- **[Knight](https://github.com/thirdbyte/knight)** — the sister project this
   app grew out of. Knight decoded the Hero console protocol (originally for
   the Xtreme 125R) and proved the minimal, permission-light approach. The
   protocol specs in `docs/` and the frame-level implementation here stand
