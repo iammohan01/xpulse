@@ -93,6 +93,11 @@ APK to GitHub Releases via CI (`.github/workflows/release.yml`); add the
   evidence-tagged analysis. The protocol specs in `docs/` (including the raw
   Dalvik verification that corrected misleading decompiler output for the
   battery-bucket logic) were produced with REA over headless JADX.
+- **[OpenCode](https://github.com/sst/opencode)** — the open-source AI coding
+  agent that built most of this app: the Compose UI, the BLE link layer, the
+  Maps notification parser, trip recording, and the CI release pipeline, all
+  developed conversationally with the cluster in the loop for live protocol
+  verification.
 - The Hero Xpulse 210 owner community — for the bike worth reverse-engineering.
 
 ## License
