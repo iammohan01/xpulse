@@ -107,6 +107,43 @@ class MapsNavigationParserTest {
     }
 
     @Test
+    fun `straight ahead with distance first is parsed like a turn`() {
+        // How Maps actually styles a straight step: distance in the title,
+        // no "in/after/for" prefix. This used to fail the distance gate in
+        // parse() and the cluster kept the old "start navigation" frame.
+        val straight = MapsNavigationParser.parse(
+            title = "2.5 km · Continue straight",
+            text = "12 min · 8.3 km",
+            bigText = null,
+            subText = null,
+            now = LocalTime.of(15, 0),
+        )
+        assertNotNull(straight)
+        straight!!
+        assertEquals("G", straight.fields.direction)
+        assertEquals("002.5", straight.fields.distance)
+        assertEquals("k", straight.fields.unit)
+        // The route remainder is the larger of the two distance mentions.
+        assertEquals("008.3", straight.fields.remainingDistance)
+        assertEquals("k", straight.fields.remainingUnit)
+        assertTrue(straight.etaAvailable)
+    }
+
+    @Test
+    fun `continue straight on a road names the road`() {
+        val straight = MapsNavigationParser.parse(
+            title = "Continue straight on Rajaji Salai",
+            text = "for 1.2 km",
+            bigText = null,
+            subText = null,
+        )
+        assertNotNull(straight)
+        straight!!
+        assertEquals("G", straight.fields.direction)
+        assertEquals("Rajaji Salai", straight.fields.roadName)
+    }
+
+    @Test
     fun `unrecognized notification is ignored`() {
         assertNull(
             MapsNavigationParser.parse(

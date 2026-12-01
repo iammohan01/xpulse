@@ -38,6 +38,7 @@ class LinkService : Service(), TestHooks {
     companion object {
         const val ACTION_START = "com.xpulse.ride.START"
         const val ACTION_STOP = "com.xpulse.ride.STOP"
+        const val ACTION_CONNECT = "com.xpulse.ride.CONNECT"
         const val EXTRA_MAC = "mac"
 
         /** How long a quiet Maps route still counts as active guidance. */
@@ -79,6 +80,12 @@ class LinkService : Service(), TestHooks {
     private var attempt = 0
     private var stopping = false
     private var background = false
+
+    /**
+     * Bumped for every dial-out, so a watchdog posted by an older attempt can
+     * tell it is stale and leave a newer one alone.
+     */
+    private var connectGeneration = 0
 
     private var lastBucket: Char? = null
     private var lastMapsFrame: String? = null
@@ -126,6 +133,17 @@ class LinkService : Service(), TestHooks {
                 Ride.link.value = LinkState.IDLE
                 stopSelf()
             }
+
+            // The notification's Connect button: the only way a link is asked
+            // for once the service has stopped dialling out on its own.
+            ACTION_CONNECT -> {
+                if (Ride.link.value == LinkState.LINKED) return START_STICKY
+                attempt = 0
+                background = false
+                main.removeCallbacksAndMessages(null)
+                Ride.note("Connect asked", "from the notification")
+                connect()
+            }
         }
         return START_STICKY
     }
@@ -151,23 +169,26 @@ class LinkService : Service(), TestHooks {
     private fun connect() {
         val address = mac ?: return
         if (!scanner.bluetoothOn) {
-            // Nothing can be attempted with the radio off, and burning retries
-            // against a disabled adapter just exhausts the budget before the
-            // user turns it back on. onAdapterState resumes from here.
-            Ride.note("Bluetooth off", "waiting for the radio")
+            // Nothing can be attempted with the radio off. Nothing is armed
+            // either: the Connect action on the notification is how a link is
+            // asked for once the radio is back.
+            Ride.note("Bluetooth off", "turn it on, then tap Connect")
             Ride.link.value = LinkState.DOWN
+            refreshForegroundNotice()
             return
         }
         val device = scanner.device(address)
         if (device == null) {
-            Ride.note("Cannot resolve device", address)
+            Ride.note("Cannot resolve device", "$address — tap Connect to try again")
             Ride.link.value = LinkState.DOWN
+            refreshForegroundNotice()
             return
         }
         Ride.link.value = LinkState.CONNECTING
 
         if (device.bondState == BluetoothDevice.BOND_BONDED) {
             client.connect(device)
+            armConnectWatchdog()
             return
         }
 
@@ -183,19 +204,35 @@ class LinkService : Service(), TestHooks {
         if (!device.createBond()) {
             Ride.note("Pairing not accepted yet", "the previous link is still closing")
             scheduleReconnect()
+            return
         }
+        armConnectWatchdog()
+    }
+
+    /**
+     * A direct GATT dial gives up after about thirty seconds and sometimes
+     * says nothing at all. When that silence runs out, the link is declared
+     * not available and the notification goes back to offering Connect.
+     */
+    private fun armConnectWatchdog() {
+        val generation = ++connectGeneration
+        main.postDelayed({
+            if (generation != connectGeneration || stopping) return@postDelayed
+            if (Ride.link.value != LinkState.CONNECTING) return@postDelayed
+            Ride.note("Console not available", "no answer after thirty seconds — tap Connect to try again")
+            client.close()
+            Ride.link.value = LinkState.DOWN
+            refreshForegroundNotice()
+        }, 30_000L)
     }
 
     private fun onAdapterState(state: Int) {
         when (state) {
             BluetoothAdapter.STATE_ON -> {
                 if (stopping || mac == null) return
-                Ride.note("Bluetooth on", "reconnecting")
-                // A fresh budget: the attempts spent while the radio was off
-                // were never real attempts.
-                attempt = 0
-                main.removeCallbacksAndMessages(null)
-                main.postDelayed({ if (!stopping) connect() }, 1_500L)
+                // Nothing auto-dials: the user taps Connect when ready.
+                Ride.note("Bluetooth on", "tap Connect on the notification")
+                refreshForegroundNotice()
             }
 
             BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
@@ -205,6 +242,7 @@ class LinkService : Service(), TestHooks {
                 stopRinging()
                 stopHeartbeat()
                 Ride.link.value = LinkState.DOWN
+                refreshForegroundNotice()
             }
         }
     }
@@ -231,6 +269,7 @@ class LinkService : Service(), TestHooks {
 
             TioClient.State.READY -> {
                 attempt = 0
+                connectGeneration++
                 background = false
                 Ride.link.value = LinkState.LINKED
                 refreshForegroundNotice()
@@ -252,6 +291,7 @@ class LinkService : Service(), TestHooks {
             }
 
             TioClient.State.DISCONNECTED -> {
+                connectGeneration++
                 Ride.link.value = LinkState.DOWN
                 refreshForegroundNotice()
                 lastMapsFrame = null
@@ -259,24 +299,17 @@ class LinkService : Service(), TestHooks {
                 stopActiveCallPage(sendClear = false)
                 stopHeartbeat()
                 if (stopping) return@post
-                // A background connection is cancelled by the disconnect, so
-                // it has to be asked for again rather than scheduled.
-                if (background) {
-                    if (!client.rearm()) armBackground()
-                } else {
-                    scheduleReconnect()
-                }
+                scheduleReconnect()
             }
         }
     }
 
     /**
-     * One quick direct retry for a momentary blip, then the connection is
-     * handed to the controller for good.
-     *
-     * The old ladder gave up after ten attempts, roughly two minutes. Switch
-     * the ignition off, ride away for longer than that, and nothing would ever
-     * reconnect: opening the app was the only thing that reset the counter.
+     * One quick direct retry for a momentary blip. If the console is not
+     * there, that is it: nothing keeps dialling or polls the adapter. The
+     * service waits idle with a Connect action on its notification, and the
+     * link only comes up when the user taps it — or when the ignition was on
+     * all along and the direct retry happens to catch it.
      */
     private fun scheduleReconnect() {
         attempt++
@@ -289,22 +322,15 @@ class LinkService : Service(), TestHooks {
 
     private fun armBackground() {
         val device = mac?.let { scanner.device(it) }
+        background = false
         if (device == null) {
             // The adapter could not hand back a device, usually because it is
-            // still coming up. Retrying is the only wrong thing to stop doing.
-            main.postDelayed({ if (!stopping) connect() }, 30_000L)
-            return
+            // still coming up. The user retries from the notification.
+            Ride.note("Console not reachable", "the adapter has no device for $mac — tap Connect to try again")
+        } else {
+            Ride.note("Console not reachable", "tap Connect on the notification to try again")
         }
-        if (device.bondState != BluetoothDevice.BOND_BONDED) {
-            // An unbonded device needs the user at the console for the passkey,
-            // so there is nothing for the controller to wait on. Keep polling
-            // slowly instead of pretending otherwise.
-            main.postDelayed({ if (!stopping) connect() }, 30_000L)
-            return
-        }
-        background = true
-        Ride.note("Waiting for the console", "the radio reconnects when it powers up")
-        client.connect(device, auto = true)
+        refreshForegroundNotice()
     }
 
     private fun onConsoleCommand(command: Protocol.Console?, bytes: ByteArray) = main.post {
@@ -726,30 +752,22 @@ class LinkService : Service(), TestHooks {
                     .apply { setShowBadge(false) }
             )
         }
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val notification: Notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(Ride.console.value?.name ?: "Console link")
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
-                NOTIFICATION, notification,
+                NOTIFICATION, buildNotice(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
             )
         } else {
-            startForeground(NOTIFICATION, notification)
+            startForeground(NOTIFICATION, buildNotice())
         }
     }
 
     /** Keeps the ongoing notice in step with the bike name and link state. */
     private fun refreshForegroundNotice() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, buildNotice())
+    }
+
+    private fun buildNotice(): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -757,16 +775,29 @@ class LinkService : Service(), TestHooks {
         val state = when (Ride.link.value) {
             LinkState.LINKED -> "Connected"
             LinkState.CONNECTING -> "Connecting…"
+            LinkState.DOWN -> "Not available"
             else -> "Not connected"
         }
         val bike = Ride.console.value?.name
-        val notification: Notification = Notification.Builder(this, CHANNEL)
+        val builder = Notification.Builder(this, CHANNEL)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(if (bike != null) "$bike · $state" else state)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentIntent(open)
             .setOngoing(true)
-            .build()
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification)
+
+        // The service never dials out on its own beyond one blip retry, so a
+        // dead link is dead until this button is tapped.
+        if (Ride.link.value != LinkState.LINKED && Ride.link.value != LinkState.CONNECTING) {
+            val connectIntent = PendingIntent.getService(
+                this, 1,
+                Intent(this, LinkService::class.java).setAction(ACTION_CONNECT),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(
+                Notification.Action.Builder(null, "Connect", connectIntent).build()
+            )
+        }
+        return builder.build()
     }
 }

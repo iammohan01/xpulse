@@ -235,9 +235,10 @@ forever. **[bike]**
 
 - The link runs in a foreground service (`connectedDevice` type), or Android
   kills it.
-- After a drop, one direct retry covers a blip, then the connection is handed to
-  the controller with `autoConnect = true`, which waits at no cost until the
-  bike is switched on.
+- After a drop, one direct retry covers a blip. If the console is not there,
+  nothing keeps dialling and nothing polls: the service waits idle with a
+  **Connect** action on its notification, and the link only comes back when the
+  user taps it.
 - Battery is restated every 30 s: the console shows one thing at a time, so a
   call alert replaces it.
 - Toggles for what is mirrored can only change while disconnected. No frame

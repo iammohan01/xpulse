@@ -32,7 +32,10 @@ object MapsNavigationParser {
         """(?i)(?:\b(?:in|after|for)\s+)?(\d+(?:[.,]\d+)?)\s*(km|kilometers?|m|meters?|mi|miles?|ft|feet)\b"""
     )
     private val nextDistancePattern = Regex(
-        """(?i)\b(?:in|after)\s+(\d+(?:[.,]\d+)?)\s*(km|kilometers?|m|meters?|mi|miles?|ft|feet)\b"""
+        // Maps styles the current step "500 m · Turn left" — the distance
+        // comes FIRST, so "in/after" must not be required here. The bare
+        // distancePattern is what every other caller falls back to anyway.
+        """(?i)(?:\b(?:in|after|for)\s+)?(\d+(?:[.,]\d+)?)\s*(km|kilometers?|m|meters?|mi|miles?|ft|feet)\b"""
     )
     private val ordinalExitPattern = Regex("""(?i)\b(\d{1,2})(?:st|nd|rd|th)?\s+exit\b""")
     private val leftTurnPattern = Regex("""(?i)\b(?:turn|take|bear)\s+(?:the\s+)?left\b|\bleft turn\b""")
@@ -45,6 +48,12 @@ object MapsNavigationParser {
         """(?i)\b(?:(\d+)\s*(?:h|hr|hour|hours)\s*)?(\d+)\s*(?:min|mins|minute|minutes)\b"""
     )
     private val roadPattern = Regex("""(?i)\b(?:onto|toward|towards|on)\s+(.+?)(?:\s+(?:in|for)\s+\d.*|[,•].*)?$""")
+    private val straightRoadPattern = Regex(
+        // "Continue straight on Rajaji Salai" has no onto/toward/on cue for
+        // roadPattern ("straight on" doesn't match \bon\b at the right
+        // place), and a bare "continue straight" has no road cue at all.
+        """(?i)\bcontinue\s+(?:straight\s+)?on\s+(.+?)(?:\s+(?:in|for)\s+\d.*|[,•·].*)?$"""
+    )
     private val startPattern = Regex("""(?i)\b(?:head|continue|proceed)\b""")
 
     fun parse(
@@ -71,16 +80,22 @@ object MapsNavigationParser {
         ).containsMatchIn(raw)
         if (nextDistance == null && !saysImmediate && token != "H" && token != "G") return null
 
-        val remainingMatch = distanceMatches.lastOrNull { candidate ->
-            nextMatch == null ||
-                candidate.range.last < nextMatch.range.first ||
-                candidate.range.first > nextMatch.range.last
-        }
+        // The remaining-route distance is a distance mention that is not the
+        // current step's. Next-step title ("500 m · Turn left") and ETA text
+        // ("12 min · 5.1 km") live in different extras, so when they collide
+        // in one string, position alone cannot tell them apart: pick the
+        // largest mention — a route remainder always dwarfs a step distance.
+        val remainingMatch = distanceMatches
+            .filter { candidate -> nextMatch == null || candidate.range != nextMatch.range }
+            .maxByOrNull { it.groupValues[1].replace(',', '.').toDoubleOrNull() ?: 0.0 }
         val remainingDistance = remainingMatch?.let(::distanceField)
         val eta = parseEta(raw, now)
         val roundaboutExit = ordinalExitPattern.find(raw)?.groupValues?.get(1)
             ?.padStart(2, '0') ?: "00"
-        val roadName = roadPattern.find(instruction)?.groupValues?.get(1)
+        val roadName = (
+            roadPattern.find(instruction)?.groupValues?.get(1)
+                ?: straightRoadPattern.find(raw)?.groupValues?.get(1)
+            )
             ?.let(Protocol::sanitiseRoadName)
             .orEmpty()
 
