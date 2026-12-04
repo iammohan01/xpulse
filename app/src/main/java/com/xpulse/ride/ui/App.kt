@@ -407,11 +407,26 @@ private fun RideBar(onSettings: () -> Unit) {
                 // dot. Its slot is fixed at 20 dp so the row never re-measures
                 // when the dot appears, disappears or changes colour.
                 Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                    // LINKED is a claim, not a fact: the cluster streams a
+                    // status frame every ~0.6 s, so a dot that has seen no
+                    // inbound traffic for twenty seconds is stale — show the
+                    // hollow stale dot instead of the lit one.
+                    val lastInbound by Ride.lastInboundAt.collectAsState()
+                    var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            kotlinx.coroutines.delay(5_000L)
+                            nowTick = System.currentTimeMillis()
+                        }
+                    }
+                    val stale = link == LinkState.LINKED &&
+                        lastInbound > 0 && nowTick - lastInbound > 20_000L
                     Box(
-                        Modifier.size(7.dp).background(
-                            if (link == LinkState.LINKED) Ink.accent else Ink.Edge,
-                            CircleShape,
-                        )
+                        Modifier.size(7.dp)
+                            .then(
+                                if (link == LinkState.LINKED && !stale) Modifier.background(Ink.accent, CircleShape)
+                                else Modifier.border(1.dp, if (stale) Ink.Warn else Ink.Edge, CircleShape)
+                            )
                     )
                 }
                 Box(Modifier.size(20.dp).clickable(onClick = onSettings)) {
@@ -453,6 +468,7 @@ private fun RideHome(host: Host) {
     val navPreview by Ride.mapsNotificationPreview.collectAsState()
     val mapsEnabled by Ride.mapsNavigationEnabled.collectAsState()
     val mapsAccess by Ride.mapsNotificationAccess.collectAsState()
+    val listenerSuspect by Ride.listenerSuspect.collectAsState()
     val trip by Ride.activeTrip.collectAsState()
     val recording by Ride.tripRecording.collectAsState()
     val locationAccess by Ride.locationAccess.collectAsState()
@@ -474,7 +490,7 @@ private fun RideHome(host: Host) {
                 TripCard(trip, recording, locationAccess, host)
             }
 
-            NavCard(nav, navPreview?.title, mapsEnabled, mapsAccess, host)
+            NavCard(nav, navPreview?.title, mapsEnabled, mapsAccess, listenerSuspect, host)
         }
     }
 }
@@ -485,6 +501,21 @@ private fun RideHome(host: Host) {
  */
 @Composable
 private fun ClusterCard(name: String?, link: LinkState, host: Host) {
+    val lastInbound by Ride.lastInboundAt.collectAsState()
+    var nowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(link) {
+        while (link == LinkState.LINKED) {
+            kotlinx.coroutines.delay(5_000L)
+            nowTick = System.currentTimeMillis()
+        }
+    }
+    // LINKED only means the GATT state machine has not reported a drop. The
+    // cluster streams a status frame every ~0.6 s; silence past 20 s is a
+    // dead link wearing a live label, and the card says so.
+    val quietSeconds = if (link == LinkState.LINKED && lastInbound > 0) {
+        ((nowTick - lastInbound) / 1000L).toInt()
+    } else 0
+    val stale = quietSeconds > 20
     Panel {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -502,18 +533,25 @@ private fun ClusterCard(name: String?, link: LinkState, host: Host) {
                         color = Ink.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        when (link) {
-                            LinkState.LINKED -> "Connected"
-                            LinkState.CONNECTING -> "Connecting…"
-                            LinkState.DOWN -> "Link dropped — retries when the console powers up"
+                        when {
+                            stale -> "No traffic for ${quietSeconds}s — the link may be dead. Reconnect."
+                            link == LinkState.LINKED -> "Connected"
+                            link == LinkState.CONNECTING -> "Connecting…"
+                            link == LinkState.DOWN -> "Link dropped — retries when the console powers up"
                             else -> "Not connected"
                         },
-                        color = if (link == LinkState.LINKED) Ink.Dim else Ink.Faint,
+                        color = when {
+                            stale -> Ink.Warn
+                            link == LinkState.LINKED -> Ink.Dim
+                            else -> Ink.Faint
+                        },
                         fontSize = 13.sp, lineHeight = 18.sp,
                     )
                 }
                 when (link) {
-                    LinkState.LINKED -> Pill("Disconnect") { host.disconnect() }
+                    LinkState.LINKED -> Pill(if (stale) "Reconnect" else "Disconnect") {
+                        if (stale) host.reconnect() else host.disconnect()
+                    }
                     LinkState.CONNECTING -> Pill("Cancel") { host.cancelConnecting() }
                     else -> Pill("Connect") { host.reconnect() }
                 }
@@ -692,6 +730,9 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
     val mapsDump by Ride.mapsDump.collectAsState()
     val renderObservations by Ride.renderObservations.collectAsState()
     val cameraAccess by Ride.cameraAccess.collectAsState()
+    val lastInbound by Ride.lastInboundAt.collectAsState()
+    val lastMapsPosting by Ride.lastMapsPostingAt.collectAsState()
+    val listenerSuspect by Ride.listenerSuspect.collectAsState()
     val context = LocalContext.current
     val clusterCamera = remember { ClusterCamera(context) }
     var sawToken by remember { mutableStateOf<MockManeuver?>(null) }
@@ -964,6 +1005,30 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
                 }
             }
 
+            SectionLabel("HEALTH")
+            Panel {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val ago: (Long) -> String = { at ->
+                        if (at <= 0L) "never"
+                        else "${((System.currentTimeMillis() - at) / 1000L).coerceAtLeast(0)}s ago"
+                    }
+                    DevLine("link state", link.name)
+                    DevLine("last inbound frame", ago(lastInbound))
+                    DevLine("last Maps posting", ago(lastMapsPosting))
+                    DevLine(
+                        "Maps listener",
+                        when {
+                            listenerSuspect -> "SUSPECT — mirroring may be dead"
+                            else -> "connected"
+                        },
+                    )
+                    Text(
+                        "The watchdog that fills this runs with the link heartbeat: inbound silence past 20 s marks the link stale; two Maps refresh cycles (~16 s) of silence on an active route marks the listener suspect and raises the NavCard warning.",
+                        color = Ink.Faint, fontSize = 11.sp, lineHeight = 16.sp,
+                    )
+                }
+            }
+
             SectionLabel("MAPS DUMP · ${mapsDump.size} THIS SESSION")
             Panel {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1070,6 +1135,7 @@ private fun NavCard(
     previewTitle: String?,
     mapsEnabled: Boolean,
     mapsAccess: Boolean,
+    suspect: Boolean,
     host: Host,
 ) {
     Panel {
@@ -1079,8 +1145,24 @@ private fun NavCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Glyph(Glyphs.Nav, Ink.Faint, size = 14.dp)
-                SectionLabel("NAVIGATION")
+                Glyph(Glyphs.Nav, if (suspect) Ink.Warn else Ink.Faint, size = 14.dp)
+                SectionLabel("NAVIGATION", color = if (suspect) Ink.Warn else Ink.Dim)
+                if (suspect) {
+                    Box(Modifier.weight(1f))
+                    StatusChip("MIRRORING LOST", Ink.Warn)
+                }
+            }
+            if (suspect) {
+                Text(
+                    "Turn-by-turn updates stopped reaching the app. " +
+                        if (mapsAccess) {
+                            "Android put the Maps listener to sleep — toggle notification access off and on to wake it."
+                        } else {
+                            "Notification access was revoked — re-grant it to read Maps guidance."
+                        },
+                    color = Ink.Warn, fontSize = 12.sp, lineHeight = 17.sp,
+                )
+                Outline("Open notification access", height = 46) { host.openNotificationAccess() }
             }
             when {
                 nav != null -> {
@@ -1090,7 +1172,11 @@ private fun NavCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text(arrow, color = Ink.accent, fontSize = 56.sp, fontWeight = FontWeight.Normal)
+                        Text(
+                            arrow,
+                            color = if (suspect) Ink.Warn else Ink.accent,
+                            fontSize = 56.sp, fontWeight = FontWeight.Normal,
+                        )
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (nav.fields.distance != "00000") {
                                 Text(
@@ -1104,13 +1190,19 @@ private fun NavCard(
                             }
                         }
                     }
-                    if (nav.etaAvailable) {
+                    if (suspect) {
+                        Text(
+                            "Last update before mirroring was lost — do not trust this arrow.",
+                            color = Ink.Warn, fontSize = 12.sp, lineHeight = 17.sp,
+                        )
+                    } else if (nav.etaAvailable) {
                         Text(
                             "Arrive ${nav.fields.etaHour}:${nav.fields.etaMinute} ${if (nav.fields.meridian == "P") "PM" else "AM"}",
                             color = Ink.Faint, fontFamily = Mono, fontSize = MonoSmall,
                         )
                     }
                 }
+                suspect -> Unit // the warning above replaces the idle copy entirely
                 previewTitle != null -> {
                     Text(previewTitle, color = Ink.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(

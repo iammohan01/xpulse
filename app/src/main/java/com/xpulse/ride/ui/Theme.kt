@@ -53,6 +53,12 @@ object Ink {
     /** Console-to-phone traffic: a step dimmer than phone-to-console. */
     val Inbound = Color(0xFF8F8F8F)
 
+    /**
+     * The one colour that is never an accent: alarm. Health warnings only —
+     * the app fails loudly here so it never fails silently on the road.
+     */
+    val Warn = Color(0xFFF0B429)
+
     fun apply(choice: Accent) {
         accent = choice.color
         onAccent = choice.onAccent
