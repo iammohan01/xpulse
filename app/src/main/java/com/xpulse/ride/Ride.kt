@@ -89,9 +89,10 @@ object Ride {
     val mapsNotificationPreview = MutableStateFlow<MapsNotificationPreview?>(null)
     val contactsAccess = MutableStateFlow(false)
     val locationAccess = MutableStateFlow(false)
+    val cameraAccess = MutableStateFlow(false)
     val devViewEnabled = MutableStateFlow(false)
 
-    // ----- trip -------------------------------------------------------------
+    // ----- trip (dev flavor only; the rider build never touches these) ------
 
     val tripRecording = MutableStateFlow(false)
     val activeTrip = MutableStateFlow<ActiveTrip?>(null)
@@ -187,6 +188,108 @@ object Ride {
         record(Dir.NOTE, title, detail)
     }
 
+    // ----- Maps notification dump --------------------------------------------
+    //
+    // Every Maps notification posting (even ones that never parse), appended
+    // to filesDir/logs/maps-dump.log as it arrives. Like the unique-frame
+    // archive this is append-only — never rotated, never trimmed — so a whole
+    // route's wording survives until the app is uninstalled. The record is
+    // what the parser saw (title/text/bigText/subText) plus the parse outcome,
+    // which is exactly what a unit test needs to reproduce a real ride.
+
+    /** One dumped Maps posting; [count] collapses identical back-to-back updates. */
+    data class MapsDumpEntry(
+        val at: Long,
+        val title: String,
+        val text: String,
+        val bigText: String,
+        val subText: String,
+        val outcome: String,
+        val count: Int = 1,
+    ) {
+        /** Single line: epochMillis ⇥ outcome ⇥ title ⇥ text ⇥ bigText ⇥ subText. */
+        fun line(): String = listOf(at.toString(), outcome, title, text, bigText, subText)
+            .joinToString("\t") { it.replace("\n", "\\n").replace("\r", "\\r").replace("\t", " ") }
+    }
+
+    /** Distinct Maps postings seen this session, newest last, for the dev screen. */
+    val mapsDump = MutableStateFlow<List<MapsDumpEntry>>(emptyList())
+
+    @Volatile
+    private var mapsDumpFile: File? = null
+
+    private fun attachMapsDump(context: Context) {
+        mapsDumpFile = File(File(context.filesDir, "logs").apply { mkdirs() }, "maps-dump.log")
+    }
+
+    /** Where the dump is written; null until [load] has run. */
+    fun mapsDumpPath(): String? = mapsDumpFile?.absolutePath
+
+    // ----- cluster render report --------------------------------------------
+    //
+    // A parked-rider observation: which simulated token was on screen, and
+    // what the cluster actually drew for it, typed in the rider's own words.
+    // Accumulated in memory until the rider confirms; confirmRenderReport()
+    // then dumps the whole batch into the ride log, so it rides along with
+    // "Share ride log" without any new files or permissions.
+
+    data class RenderObservation(
+        val at: Long,
+        val token: String,
+        val label: String,
+        val saw: String,
+        val photo: String? = null,
+        val frameHex: String? = null,
+    )
+
+    val renderObservations = MutableStateFlow<List<RenderObservation>>(emptyList())
+
+    fun recordRenderObservation(token: String, label: String, saw: String, photo: String? = null, frameHex: String? = null) {
+        val entry = RenderObservation(System.currentTimeMillis(), token, label, saw.trim(), photo, frameHex)
+        renderObservations.update { it + entry }
+    }
+
+    /** Writes the accumulated observations into the log and clears the batch. */
+    fun confirmRenderReport() {
+        val batch = renderObservations.value
+        if (batch.isEmpty()) {
+            note("Cluster render report", "nothing observed yet")
+            return
+        }
+        val body = batch.joinToString("\n") { o ->
+            "    ${FrameLog.stamp(o.at)} · ${o.token} (${o.label}) → cluster showed: ${o.saw}" +
+                (o.photo?.let { " · photo=$it" } ?: "")
+        }
+        note("Cluster render report · ${batch.size} observation${if (batch.size == 1) "" else "s"}", body)
+        renderObservations.value = emptyList()
+    }
+
+    fun recordMapsDump(title: String?, text: String?, bigText: String?, subText: String?, outcome: String) {
+        val entry = MapsDumpEntry(
+            at = System.currentTimeMillis(),
+            title = title.orEmpty(),
+            text = text.orEmpty(),
+            bigText = bigText.orEmpty(),
+            subText = subText.orEmpty(),
+            outcome = outcome,
+        )
+        // Maps re-posts the same wording every few hundred ms on a long
+        // stretch; collapse identical runs so the dump stays one row per
+        // distinct update. Count lives in memory; the file gets one line.
+        val last = mapsDump.value.lastOrNull()
+        if (last != null && last.title == entry.title && last.text == entry.text &&
+            last.bigText == entry.bigText && last.subText == entry.subText &&
+            last.outcome == entry.outcome
+        ) {
+            mapsDump.update { it.dropLast(1) + last.copy(at = entry.at, count = last.count + 1) }
+            return
+        }
+        mapsDump.update { (it + entry).takeLast(200) }
+        mapsDumpFile?.let { file ->
+            runCatching { file.appendText(entry.line() + "\n") }
+        }
+    }
+
     // ----- status-frame watch ------------------------------------------------
     //
     // The cluster sends a six-byte frame (command 0) about every 0.6 s. In
@@ -272,6 +375,7 @@ object Ride {
     // ----- trip recording ---------------------------------------------------
 
     fun startTrip(context: Context): Boolean {
+        if (!BuildFlags.tripTools) return false
         if (!TripTracker.start(context)) {
             note("Trip not started", "location permission or GPS is unavailable")
             return false
@@ -377,6 +481,7 @@ object Ride {
         appContext = context.applicationContext
         attachLogFile(context)
         attachUniqueArchive(context)
+        attachMapsDump(context)
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         mapsNavigationEnabled.value = p.getBoolean("mapsNavigation", false)
         devViewEnabled.value = p.getBoolean("devView", false)
