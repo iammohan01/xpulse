@@ -55,6 +55,44 @@ class MainActivity : ComponentActivity() {
         resumeWork()
     }
 
+    /** Shares the current render-report batch: its photos + a summary text. */
+    private fun shareRenderReports() {
+        val dir = java.io.File(filesDir, "reports")
+        val observations = Ride.renderObservations.value
+        // Only photos referenced by the current batch: an earlier sweep's
+        // leftovers in the directory must not leak into this share.
+        val photos = observations.mapNotNull { o ->
+            o.photo?.let { java.io.File(dir, it).takeIf(java.io.File::exists) }
+        }
+        if (photos.isEmpty() && observations.isEmpty()) {
+            Ride.note("Cluster report", "no observations captured yet")
+            return
+        }
+        // Filenames are seq-token-name.jpg, so the mapping photo ↔ maneuver
+        // survives even outside the summary text.
+        val text = buildString {
+            appendLine("Xpulse cluster render report · ${observations.size} token${if (observations.size == 1) "" else "s"}, ${photos.size} photo${if (photos.size == 1) "" else "s"}")
+            appendLine()
+            observations.forEach { o ->
+                appendLine("${o.photo ?: "no-photo"} · ${o.token} (${o.label}) → ${o.saw.ifBlank { "photo only" }}")
+                o.frameHex?.let { appendLine("    frame: $it") }
+            }
+        }
+        runCatching {
+            val uris = ArrayList(photos.map {
+                FileProvider.getUriForFile(this, "$packageName.logfile", it)
+            })
+            val share = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/jpeg"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                putExtra(Intent.EXTRA_TEXT, text)
+                putExtra(Intent.EXTRA_SUBJECT, "Xpulse cluster render report")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(share, "Share cluster report"))
+        }
+    }
+
     private val bluetoothWatcher = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             refreshBluetooth()
@@ -128,8 +166,10 @@ class MainActivity : ComponentActivity() {
 
         override fun setBikeName(name: String) = Ride.saveBikeName(this@MainActivity, name)
 
-        override fun setAccent(accent: com.xpulse.ride.ui.Accent) =
+        override fun setAccent(accent: com.xpulse.ride.ui.Accent) {
             Ride.saveAccent(this@MainActivity, accent)
+            switchLauncherIcon(accent)
+        }
 
         override fun setDevView(enabled: Boolean) = Ride.saveDevView(this@MainActivity, enabled)
 
@@ -250,6 +290,12 @@ class MainActivity : ComponentActivity() {
                 ?: Ride.note("Simulated nav", "link service unavailable; frame not sent")
         }
 
+        override fun requestCameraAccess() {
+            askFor.launch(arrayOf(Manifest.permission.CAMERA))
+        }
+
+        override fun shareRenderReports() = this@MainActivity.shareRenderReports()
+
         override fun scanForTcu() {
             Ride.note("TCU scan", "20 s scan for the Hero Connect service; ignition must be on")
             val seen = mutableSetOf<String>()
@@ -303,6 +349,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         scanner = Scanner(this)
         Ride.load(this)
+        switchLauncherIcon(Ride.accent.value)
         refreshNotificationAccess()
         refresh()
         refreshBluetooth()
@@ -339,6 +386,29 @@ class MainActivity : ComponentActivity() {
         runCatching { unregisterReceiver(bluetoothWatcher) }
         scanner.stop()
         Ride.scanning.value = false
+    }
+
+    /**
+     * Swaps the launcher icon to match the chosen accent. Only one alias is
+     * ever enabled; the old one is disabled after the new one so the launcher
+     * never loses its entry point. DONT_KILL_APP keeps the current task alive
+     * while the launcher redraws.
+     */
+    private fun switchLauncherIcon(choice: com.xpulse.ride.ui.Accent) {
+        val pm = packageManager
+        com.xpulse.ride.ui.Accent.entries.forEach { entry ->
+            val component = ComponentName(this, entry.alias)
+            val state = if (entry == choice) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            pm.setComponentEnabledSetting(
+                component,
+                state,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
     }
 
     /**
@@ -410,8 +480,11 @@ class MainActivity : ComponentActivity() {
         Ride.contactsAccess.value =
             ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) ==
                 PackageManager.PERMISSION_GRANTED
-        Ride.locationAccess.value =
+        Ride.locationAccess.value = BuildFlags.tripTools &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+        Ride.cameraAccess.value = BuildFlags.cameraTools &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
     }
 
@@ -429,7 +502,11 @@ class MainActivity : ComponentActivity() {
     private fun required(): Array<String> = buildList {
         add(Manifest.permission.BLUETOOTH_SCAN)
         add(Manifest.permission.BLUETOOTH_CONNECT)
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        // GPS trip recording exists only in the dev flavor; the rider build
+        // neither declares nor asks for location.
+        if (BuildFlags.tripTools) {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
         add(Manifest.permission.READ_PHONE_STATE)
         add(Manifest.permission.READ_CALL_LOG)
         add(Manifest.permission.ANSWER_PHONE_CALLS)

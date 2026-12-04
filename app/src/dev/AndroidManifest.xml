@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- In-app camera for the dev screen's cluster render report. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- GPS trip recording, from the phone's GPS only. Dev flavor only. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+</manifest>

@@ -60,6 +60,39 @@ android {
         }
     }
 
+    /**
+     * Two personalities of the same app:
+     *
+     *  rider — the clean build. No camera, no dev screen, no maneuver
+     *          simulation, no in-app photo report. Only the permissions the
+     *          mirroring features actually use. What you'd hand to a friend.
+     *
+     *  dev   — everything above plus the developer view: token sweep,
+     *          in-app camera render reports, TCU scan, frame archives.
+     *          cameraPermission=true adds CAMERA to the manifest and the
+     *          CameraX deps; devView=true compiles the dev UI in.
+     */
+    flavorDimensions += "tools"
+    productFlavors {
+        create("rider") {
+            dimension = "tools"
+            buildConfigField("boolean", "DEV_TOOLS", "false")
+            buildConfigField("boolean", "CAMERA_TOOLS", "false")
+            buildConfigField("boolean", "TRIP_TOOLS", "false")
+        }
+        create("dev") {
+            dimension = "tools"
+            buildConfigField("boolean", "DEV_TOOLS", "true")
+            buildConfigField("boolean", "CAMERA_TOOLS", "true")
+            buildConfigField("boolean", "TRIP_TOOLS", "true")
+        }
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -69,9 +102,6 @@ android {
         jvmTarget = "17"
     }
 
-    buildFeatures {
-        compose = true
-    }
 }
 
 dependencies {
@@ -83,6 +113,13 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
+
+    // In-app camera for the cluster render report (dev flavor only — the
+    // rider build carries no camera code and no CAMERA permission).
+    "devImplementation"("androidx.camera:camera-core:1.4.1")
+    "devImplementation"("androidx.camera:camera-camera2:1.4.1")
+    "devImplementation"("androidx.camera:camera-lifecycle:1.4.1")
+    "devImplementation"("androidx.camera:camera-view:1.4.1")
 
     testImplementation("junit:junit:4.13.2")
 }

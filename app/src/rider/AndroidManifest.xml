@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      The rider build is deliberately minimal: Bluetooth, location for trip
+      tracking, phone/SMS for call and message mirroring, and the foreground
+      notification. No camera, no developer tools — nothing to explain in a
+      store listing or to a friend you hand the APK to.
+    -->
+
+</manifest>

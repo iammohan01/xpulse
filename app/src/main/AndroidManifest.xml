@@ -4,16 +4,18 @@
     <!--
       Find the console and hold the link open.
 
-      neverForLocation is load bearing for scanning. Fine location is a
-      separate grant, used only for trip speed/distance on the ride screen.
+      neverForLocation is load bearing for scanning. Fine location (dev
+      flavor only) is a separate grant, used for GPS trip recording.
     -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Trip speed and distance, from the phone's GPS only. -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!--
+      ACCESS_FINE_LOCATION is declared per-flavor: the dev build uses it for
+      GPS trip recording; the rider build does not track location at all.
+    -->
 
     <!-- Call state, and the caller's number which Android withholds without the call log. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
@@ -23,6 +25,8 @@
 
     <!-- Arrival events only. Message content is never read. -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
+
+    <!-- CAMERA is declared per-flavor: dev adds it, rider stays clean. -->
 
     <!-- The ongoing notification that keeps the link alive. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -73,16 +77,68 @@
                 android:resource="@xml/log_paths" />
         </provider>
 
-        <activity
-            android:name=".MainActivity"
+        <!-- The enabled launcher entry; swapping its alias swaps the icon. -->
+        <activity-alias
+            android:name=".LauncherMono"
+            android:enabled="true"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.Xpulse">
+            android:icon="@mipmap/ic_launcher_mono"
+            android:roundIcon="@mipmap/ic_launcher_mono_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherRed"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_red"
+            android:roundIcon="@mipmap/ic_launcher_red_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherAzure"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_azure"
+            android:roundIcon="@mipmap/ic_launcher_azure_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSilver"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_silver"
+            android:roundIcon="@mipmap/ic_launcher_silver_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Xpulse" />
 
         <service
             android:name=".LinkService"

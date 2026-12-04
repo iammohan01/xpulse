@@ -49,8 +49,29 @@ jobs:
       - name: Unit tests
         run: ./gradlew :app:testReleaseUnitTest
 
-      - name: Assemble release APK
-        run: ./gradlew :app:assembleRelease
+      # Two personalities of the same app ship in every release:
+      #   rider — the clean build; no CAMERA permission, no developer view
+      #   dev   — everything, plus the token sweep and in-app camera reports
+      - name: Assemble release APKs (rider + dev)
+        run: ./gradlew :app:assembleRiderRelease :app:assembleDevRelease
+
+      # Belt and braces: the rider APK must never carry the camera. Assert
+      # the permission and the CameraX classes are both absent so a future
+      # refactor can't silently leak developer tooling into the clean build.
+      - name: Verify rider build is clean
+        run: |
+          python3 - <<'EOF'
+          import re, zipfile, sys
+          apk = "app/build/outputs/apk/rider/release/app-rider-release.apk"
+          z = zipfile.ZipFile(apk)
+          manifest = z.read("AndroidManifest.xml")
+          if b"android.permission.CAMERA" in manifest.replace(b"\x00", b""):
+              sys.exit("rider APK declares CAMERA — flavor manifest merge leaked")
+          dex = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
+          if b"androidx/camera" in dex:
+              sys.exit("rider APK contains CameraX — devImplementation leaked")
+          print("rider APK is clean: no CAMERA permission, no CameraX")
+          EOF
 
       - name: Resolve tag
         id: meta
@@ -62,4 +83,6 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Xpulse Ride ${{ steps.meta.outputs.tag }}
           generate_release_notes: true
-          files: app/build/outputs/apk/release/app-release.apk
+          files: |
+            app/build/outputs/apk/rider/release/app-rider-release.apk
+            app/build/outputs/apk/dev/release/app-dev-release.apk
