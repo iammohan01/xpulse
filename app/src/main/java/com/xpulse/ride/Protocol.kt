@@ -173,10 +173,13 @@ object Protocol {
         this in 'A'..'Z' || this in 'a'..'z' || this in '0'..'9'
 
     /**
-     * Editable fields for a Hero-shaped navigation frame. The direction-token
-     * map was verified byte by byte on a live Xpulse 210: I/J turns, G
-     * straight, N/T/U roundabout variants, O U-turn, Q/R forks, B re-route,
-     * H arrival, P/Y ferry-vehicle pictograms. A/M/S/W draw nothing.
+     * Editable fields for a Hero-shaped navigation frame. Every token below
+     * is now photo-verified on a live Xpulse 210 TFT (sweep report, Dec 4):
+     * I left, J right, G straight, C/D slight, E/F sharp, N roundabout
+     * (exit count inside), U roundabout back, O LEFT U-turn, P RIGHT
+     * U-turn, Q/R keep-left/right forks, K/L ramp exit left/right, V merge,
+     * Y ferry, T car-on-ramp pictogram, B "RE-ROUTE" banner, H chequered
+     * flag (arrival). A/M/S/W draw nothing.
      */
     data class NavigationFields(
         val direction: String = "J",

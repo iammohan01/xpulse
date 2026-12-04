@@ -44,6 +44,13 @@ class LinkService : Service(), TestHooks {
         /** How long a quiet Maps route still counts as active guidance. */
         private const val NAV_STALE_MS = 3 * 60_000L
 
+        /**
+         * How long the arrival cue gets the cluster to itself. Maps removes
+         * its navigation notification almost immediately after arrival, so
+         * this timer — not the heartbeat — is what puts the idle page back.
+         */
+        private const val ARRIVAL_HOLD_MS = 45_000L
+
         private const val CHANNEL = "link"
         private const val NOTIFICATION = 1
 
@@ -89,6 +96,9 @@ class LinkService : Service(), TestHooks {
 
     private var lastBucket: Char? = null
     private var lastMapsFrame: String? = null
+
+    /** Bumped per arrival, so a restore posted by an older arrival cannot fire late. */
+    private var arrivalGeneration = 0
     private var missed = 0
     private var unread = 0
     private var ringingNumber: String? = null
@@ -452,9 +462,15 @@ class LinkService : Service(), TestHooks {
             override fun run() {
                 if (ringingNumber == null && activeCallTick == null) {
                     val nav = Ride.mapsNavigation.value
+                    // Arrival and re-route are events, not states to hold:
+                    // re-stating H every half minute would pin the flag
+                    // forever, and re-stating B would leave a stalled
+                    // recalculation showing RE-ROUTE for minutes. The
+                    // heartbeat leaves both alone entirely.
+                    val event = nav?.fields?.direction == "H" || nav?.fields?.direction == "B"
                     val fresh = nav != null &&
                         System.currentTimeMillis() - nav.receivedAtMillis <= NAV_STALE_MS
-                    if (fresh && Ride.mapsNavigationEnabled.value && nav != null) {
+                    if (fresh && !event && Ride.mapsNavigationEnabled.value && nav != null) {
                         // Re-send even an identical frame: the point is to put
                         // the page back, not to deliver new information.
                         lastMapsFrame = null
@@ -627,7 +643,7 @@ class LinkService : Service(), TestHooks {
             when {
                 !Ride.mapsNavigationEnabled.value ->
                     Ride.note("Maps navigation held", "forwarding is disabled")
-                !update.etaAvailable && update.fields.direction !in setOf("H", "G") ->
+                !update.etaAvailable && update.fields.direction !in setOf("H", "G", "B") ->
                     Ride.note("Maps navigation not sent", "Maps notification did not expose an ETA")
                 Ride.link.value != LinkState.LINKED ->
                     Ride.note("Maps navigation waiting", "TIO link is not ready")
@@ -639,6 +655,13 @@ class LinkService : Service(), TestHooks {
     override fun mapsNavigationEnded() {
         main.post {
             lastMapsFrame = null
+            // The arrival cue is the one page that survives Maps dismissing
+            // its notification; its own hold timer restores the cluster.
+            if (Ride.mapsNavigation.value?.fields?.direction == "H") {
+                Ride.note("Navigation ended", "arrival cue is holding the cluster")
+                return@post
+            }
+            arrivalGeneration++
             if (Ride.link.value != LinkState.LINKED) return@post
             // The cluster holds the last navigation page; re-stating the battery
             // is the known way to take it back to its idle display.
@@ -649,11 +672,16 @@ class LinkService : Service(), TestHooks {
 
     private fun forwardMapsNavigation(update: MapsNavigation) {
         if (!Ride.mapsNavigationEnabled.value || Ride.link.value != LinkState.LINKED) return
-        if (System.currentTimeMillis() - update.receivedAtMillis > 120_000L) {
+        // A re-stated frame older than two minutes is stale guidance — unless
+        // it is the arrival cue, which is triggered by the arrival event
+        // itself rather than by Maps notification freshness.
+        if (update.fields.direction != "H" &&
+            System.currentTimeMillis() - update.receivedAtMillis > 120_000L
+        ) {
             Ride.note("Maps navigation not sent", "last Maps notification is older than two minutes")
             return
         }
-        if (!update.etaAvailable && update.fields.direction !in setOf("H", "G")) {
+        if (!update.etaAvailable && update.fields.direction !in setOf("H", "G", "B")) {
             Ride.note("Maps navigation not sent", "Maps notification did not expose an ETA")
             return
         }
@@ -666,6 +694,27 @@ class LinkService : Service(), TestHooks {
             "${update.instruction} · ${update.parseNote} · extended Hero frame",
         )
         send("Google Maps navigation", bytes)
+        if (update.fields.direction == "H") holdArrivalPage()
+    }
+
+    /**
+     * Maps dismisses its navigation notification within a second or two of
+     * arrival, and [mapsNavigationEnded] would otherwise restore the idle
+     * page before the rider ever sees the cue. Hold the arrival page for
+     * [ARRIVAL_HOLD_MS], then put the cluster back; a maneuver that arrives
+     * in between (Maps can auto-start the next leg) cancels the hold.
+     */
+    private fun holdArrivalPage() {
+        val generation = ++arrivalGeneration
+        main.postDelayed({
+            if (generation != arrivalGeneration || stopping) return@postDelayed
+            lastMapsFrame = null
+            Ride.mapsNavigation.value = null
+            if (Ride.link.value == LinkState.LINKED) {
+                pushBattery(force = true)
+            }
+            Ride.note("Arrival hold ended", "cluster restored after the arrival cue")
+        }, ARRIVAL_HOLD_MS)
     }
 
     override fun phone(state: String, number: String?) {
