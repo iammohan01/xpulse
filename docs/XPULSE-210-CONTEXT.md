@@ -512,3 +512,85 @@ Verified with offline `:app:testDebugUnitTest` and `:app:assembleDebug`;
 **42 tests pass**. APK: `app/build/outputs/apk/debug/app-debug.apk`. It has not
 been installed or exercised with a live Maps route. The cluster's actual
 navigation rendering remains unconfirmed.
+
+---
+
+## 17. Live-ride behavior notes (2026-12-04, after real rides + photo sweep)
+
+Field notes from riding with the app, for future debugging. Each links the
+symptom to the mechanism so a recurrence is diagnosable from the logs alone.
+
+### Cluster page lifetime and the heartbeat
+
+- The TFT **has no nav-frame timeout**: it holds the last page indefinitely.
+  Any frame (battery, call, SMS) replaces what's on screen; the 30 s heartbeat
+  (`LinkService.startHeartbeat`) is what puts the navigation page back.
+- Freshness windows: a carried-forward maneuver is re-stated while
+  `< NAV_STALE_MS` (3 min) old; `forwardMapsNavigation` refuses re-states older
+  than 2 min, so a truly silent route transitions heartbeat-re-send → refused
+  (log: "older than two minutes") → battery takeover at 3 min. A 1-minute
+  silence is a non-event by design.
+- `H` (arrival) and `B` (re-route) are **events, not states**: the heartbeat
+  never re-states them. H is held 45 s by its own generation-guarded timer
+  (`holdArrivalPage`, `ARRIVAL_HOLD_MS`) because Maps dismisses its
+  notification ~1 s after arrival and `mapsNavigationEnded()` would otherwise
+  wipe the flag instantly.
+
+### Maps notification parsing realities (from maps-dump.log)
+
+- Maps drops the step distance in the last stretch ("Turn right · Arrive
+  6:44 pm") — accepted with zero distance when an ETA is present.
+- "Rerouting..." maps to token B (RE-ROUTE banner, photo-verified); it carries
+  no ETA by definition and is exempt from ETA gating.
+- Arrival inference matches `arriving?|arrived?|destination` against the
+  **title only** — every Maps posting carries "Arrive H:MM pm" in subText,
+  which flipped 130+ mid-route updates into phantom arrivals before the fix.
+  The near-zero-distance fallback is title/text/bigText only (hazard posts
+  like "Object on road" share the shade).
+- U-turns send P (right U-turn; Indian U-turns cross the right lane). O is
+  the left U-turn. Maps never names the side.
+
+### Token map: fully photo-verified 2026-12-04
+
+Automated dev-screen sweep photographed all 24 tokens on the live TFT:
+I/J turns, G straight, C/D slight, E/F sharp, N roundabout (exit count
+inside), U roundabout-back, **O left U-turn, P right U-turn**, Q/R forks,
+K/L ramp exits, V merge, Y ferry, **T car pictogram** (NOT roundabout-left —
+the earlier manual probe was wrong), B RE-ROUTE banner, **H chequered flag**
+(not a tick), A/M/S/W draw nothing. Earlier "verified" notes in this file
+predating the sweep are superseded where they conflict.
+
+### Known-open: "Start navigation" shown while Maps is navigating
+
+Symptom: the in-app NavCard falls back to "Start turn-by-turn in Google
+Maps…" (the `nav == null && preview == null` branch) while a Maps navigation
+notification is visibly posted. Candidate causes, in likelihood order:
+
+1. **NotificationListenerService death** (most likely on OxygenOS): Android
+   unbinds the listener (update, process kill, system whim);
+   `onListenerDisconnected` sets `mapsNotificationAccess=false` and postings
+   stop entirely. Existing notifications are only re-read in
+   `onListenerConnected`. Log tell: "Notification access · listener
+   disconnected". User fix: toggle notification access off/on. Durable fix
+   (not yet implemented): watchdog that warns on the NavCard when forwarding
+   is enabled but no posting has arrived while a route was recently active,
+   instead of the misleading "start navigation" copy.
+2. **Arrival-hold expiry**: `holdArrivalPage` clears `mapsNavigation` after
+   45 s; if Maps keeps its notification posted without reposting (it reposts
+   only on text change), nothing refills state until the next update.
+3. Cold-start shell postings: a collapsed Maps notification with all-null
+   extras returns early without setting the preview.
+
+Diagnosis path: dev screen → MAPS DUMP empty while Maps navigates = cause 1;
+dump populated but "CAPTURED FROM MAPS" blank = state cleared after capture
+(cause 2).
+
+### Build flavors
+
+`rider` (clean: no CAMERA, no ACCESS_FINE_LOCATION, no dev screen, no trips)
+and `dev` (everything: dev view, in-app-camera render reports, token sweep,
+TCU scan, GPS trips). CameraX is `devImplementation`; Camera/TripTracker live
+in per-flavor source sets with rider stubs. `BuildFlags.{devTools,cameraTools,
+tripTools}` gate UI + permission requests. Release CI builds both and fails
+if rider APK contains CAMERA, location permission, CameraX, or TripTracker.
+Release sizes: rider ≈ 1.8 MB, dev ≈ 2.9 MB.
