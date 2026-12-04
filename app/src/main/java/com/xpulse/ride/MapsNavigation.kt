@@ -78,7 +78,14 @@ object MapsNavigationParser {
         val saysImmediate = Regex(
             """(?i)\b(immediately|now|at\s+the\s+next\s+street)\b"""
         ).containsMatchIn(raw)
-        if (nextDistance == null && !saysImmediate && token != "H" && token != "G") return null
+        val eta = parseEta(raw, now)
+        // A maneuver with an ETA but no distance is a real, sendable update:
+        // Maps drops the step distance in the last stretch ("Turn right ·
+        // Arrive 6:44 pm"). Zero distance beats holding the stale previous
+        // maneuver. Only without BOTH distance and ETA do we refuse turns.
+        if (nextDistance == null && !saysImmediate && token != "H" && token != "G" &&
+            token != "B" && eta == null
+        ) return null
 
         // The remaining-route distance is a distance mention that is not the
         // current step's. Next-step title ("500 m · Turn left") and ETA text
@@ -89,7 +96,6 @@ object MapsNavigationParser {
             .filter { candidate -> nextMatch == null || candidate.range != nextMatch.range }
             .maxByOrNull { it.groupValues[1].replace(',', '.').toDoubleOrNull() ?: 0.0 }
         val remainingDistance = remainingMatch?.let(::distanceField)
-        val eta = parseEta(raw, now)
         val roundaboutExit = ordinalExitPattern.find(raw)?.groupValues?.get(1)
             ?.padStart(2, '0') ?: "00"
         val roadName = (
@@ -118,6 +124,7 @@ object MapsNavigationParser {
         )
         val note = when {
             token == "H" -> "destination/arrival cue"
+            token == "B" -> "Maps is recalculating the route"
             eta == null -> "ETA not found in notification; frame will not be forwarded"
             nextDistance == null -> "no distance found (route start or straight section); using zero distance"
             else -> "parsed from Maps notification text; validate fields in app preview"
@@ -128,8 +135,9 @@ object MapsNavigationParser {
             fields = fields,
             // "G" (straight ahead / route start) is forwardable even without
             // an ETA: on long straight stretches Maps omits the clock, and
-            // the cluster should still show the continue-straight cue.
-            etaAvailable = eta != null || token == "H" || token == "G",
+            // the cluster should still show the continue-straight cue. The
+            // re-route banner likewise carries no clock by definition.
+            etaAvailable = eta != null || token == "H" || token == "G" || token == "B",
             parseNote = note,
         )
     }
@@ -144,13 +152,18 @@ object MapsNavigationParser {
         val s = text.lowercase(Locale.ROOT)
         return when {
             listOf("destination reached", "you have arrived", "arrived at your destination").any(s::contains) -> "H"
+            // B renders "RE-ROUTE" on the cluster (photo-verified); Maps says
+            // exactly this while recalculating.
+            s.contains("rerouting") || s.contains("re-routing") || s.contains("recalculating") -> "B"
             // Token map verified on a live Xpulse 210 by probing every byte:
             // B renders as "RE-ROUTE" (not roundabout); N is the roundabout
             // symbol (exit side comes from the frame's exit-count field).
             s.contains("roundabout") || s.contains("rotary") ||
                 (s.contains("exit") && ordinalExitPattern.containsMatchIn(s)) -> "N"
-            // P is a car/ferry pictogram on the 210; O is the real U-turn.
-            s.contains("u-turn") || s.contains("u turn") -> "O"
+            // P is the RIGHT U-turn on the 210 (verified on the TFT); O is
+            // the left one. Maps notification text never says which side,
+            // but Indian U-turns across the right lane match P.
+            s.contains("u-turn") || s.contains("u turn") -> "P"
             s.contains("sharp left") -> "E"
             s.contains("sharp right") -> "F"
             s.contains("slight left") -> "C"

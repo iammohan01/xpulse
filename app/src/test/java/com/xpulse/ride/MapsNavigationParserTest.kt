@@ -154,4 +154,69 @@ class MapsNavigationParserTest {
             )
         )
     }
+
+    // ----- cases harvested from the ride's maps-dump.log ----------------------
+
+    @Test
+    fun `bare turn with eta but no distance parses with zero distance`() {
+        // Maps drops the step distance in the last stretch: title "Turn
+        // right", subText "Arrive 6:44 pm". Used to return null; the fake
+        // arrival heuristic then flipped it. Now it is a real maneuver.
+        val nav = MapsNavigationParser.parse(
+            title = "Turn right",
+            text = null,
+            bigText = null,
+            subText = "Arrive 6:44 pm",
+        )
+        assertNotNull(nav)
+        nav!!
+        assertEquals("J", nav.fields.direction)
+        assertEquals("00000", nav.fields.distance)
+        assertEquals("06", nav.fields.etaHour)
+        assertEquals("P", nav.fields.meridian)
+        assertEquals("44", nav.fields.etaMinute)
+        assertTrue(nav.etaAvailable)
+    }
+
+    @Test
+    fun `u-turn with eta but no distance parses with zero distance`() {
+        val nav = MapsNavigationParser.parse(
+            title = "Make a U-turn at Balaji St",
+            text = null,
+            bigText = null,
+            subText = "Arrive 10:18 pm",
+        )
+        assertNotNull(nav)
+        nav!!
+        // P is the right U-turn on the Xpulse 210 TFT (photo-verified).
+        assertEquals("P", nav.fields.direction)
+        assertEquals("00000", nav.fields.distance)
+        assertTrue(nav.etaAvailable)
+    }
+
+    @Test
+    fun `rerouting maps to the re-route banner without an eta`() {
+        val nav = MapsNavigationParser.parse(
+            title = "Rerouting...",
+            text = null,
+            bigText = null,
+            subText = "Arrive ",
+        )
+        assertNotNull(nav)
+        nav!!
+        assertEquals("B", nav.fields.direction)
+        assertTrue(nav.etaAvailable)
+    }
+
+    @Test
+    fun `bare turn without distance or eta is still refused`() {
+        assertNull(
+            MapsNavigationParser.parse(
+                title = "Turn left",
+                text = null,
+                bigText = null,
+                subText = null,
+            )
+        )
+    }
 }

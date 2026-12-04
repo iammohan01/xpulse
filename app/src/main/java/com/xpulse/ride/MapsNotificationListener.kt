@@ -125,14 +125,73 @@ class MapsNotificationListener : NotificationListenerService() {
         lastMapsText = raw
 
         val update = MapsNavigationParser.parse(title, text, bigText, subText)
+        // Dump every distinct posting before any gating: the point of the
+        // dump is an exact record of what Maps showed, parseable or not.
+        Ride.recordMapsDump(title, text, bigText, subText, outcome = dumpOutcome(update))
         if (update == null) {
-            Ride.mapsNavigation.value = null
             val candidate = listOfNotNull(title, text, bigText, subText).joinToString(" ")
             Ride.note(
                 "Maps parse result",
                 "not parsed; maneuver=${MapsNavigationParser.directionToken(candidate) ?: "none"}; " +
                     "raw=$raw",
             )
+            val carried = Ride.mapsNavigation.value
+            if (carried != null) {
+                // An unparseable update mid-route — distance/ETA-only text is
+                // typical on long straight stretches — is not a reason to drop
+                // guidance. Clearing here used to hand the console back to the
+                // battery page at the next heartbeat, which looked like the
+                // navigation link had disconnected. Keep the last maneuver and
+                // refresh its timestamp so the heartbeat keeps re-stating it;
+                // a genuine route end still arrives via onNotificationRemoved.
+                //
+                // One exception: Maps' collapsed arrival title ("Arriving" /
+                // "Arrived at Home") has no cue the parser accepts. The
+                // wording check runs against the TITLE ONLY — every Maps
+                // notification carries "Arrive 6:44 pm" in its subText, which
+                // used to flip any unparseable mid-route update (notably
+                // "Rerouting...") into a fake arrival. A near-zero distance
+                // anywhere in the text remains the second tell.
+                val titleSaysArrival = Regex("""(?i)\b(?:arriving?|arrived?|destination)\b""")
+                    .containsMatchIn(title.orEmpty())
+                // The distance fallback is title/text only: hazard alerts
+                // ("Crash 0 m ahead") can share the shade with the nav
+                // posting, and the subText always carries the ETA line, so
+                // neither is allowed to flip the cluster to the flag.
+                val arrivalDistance = titleSaysArrival ||
+                    Regex("""(?i)\b0(?:[.,]\d)?\s*(?:km|kilometers?|m|meters?|mi|miles?|ft|feet)\b""")
+                        .containsMatchIn(listOfNotNull(title, text, bigText).joinToString(" "))
+                if (arrivalDistance) {
+                    val arrival = carried.copy(
+                        instruction = "Arrived at destination",
+                        notificationText = raw,
+                        fields = carried.fields.copy(
+                            direction = "H",
+                            distance = "00000",
+                            unit = "1",
+                        ),
+                        receivedAtMillis = System.currentTimeMillis(),
+                        parseNote = "arrival inferred from the notification wording in an unparseable update",
+                    )
+                    Ride.mapsNavigation.value = arrival
+                    Ride.note("Maps arrival inferred", raw)
+                    if (Ride.mapsNavigationEnabled.value) {
+                        Ride.hooks?.mapsNavigation(arrival)
+                    }
+                    return
+                }
+                val refreshed = carried.copy(receivedAtMillis = System.currentTimeMillis())
+                Ride.mapsNavigation.value = refreshed
+                Ride.note(
+                    "Maps state carried forward",
+                    "unparseable update on an active route; keeping the last maneuver on the cluster",
+                )
+                if (Ride.mapsNavigationEnabled.value) {
+                    Ride.hooks?.mapsNavigation(refreshed)
+                }
+                return
+            }
+            Ride.mapsNavigation.value = null
             if (mapsMissCount++ % 8 == 0) {
                 Ride.note(
                     "Maps notification ignored",
@@ -156,7 +215,7 @@ class MapsNotificationListener : NotificationListenerService() {
             Ride.note("Maps forwarding skipped", "forwarding is disabled")
             return
         }
-        if (!update.etaAvailable && update.fields.direction !in setOf("H", "G")) {
+        if (!update.etaAvailable && update.fields.direction !in setOf("H", "G", "B")) {
             Ride.note("Maps frame held", "ETA not found; not sending a placeholder ETA")
             return
         }
@@ -167,6 +226,13 @@ class MapsNotificationListener : NotificationListenerService() {
             Ride.note("Maps frame dispatch", "forwarding parsed maneuver to link service")
             hooks.mapsNavigation(update)
         }
+    }
+
+    /** One short machine-greppable verdict per dumped posting. */
+    private fun dumpOutcome(update: MapsNavigation?): String = when {
+        update == null -> "not-parsed"
+        !update.etaAvailable -> "parsed-${update.fields.direction}-no-eta"
+        else -> "parsed-${update.fields.direction}"
     }
 
     private fun diagnosticField(label: String, value: String?): String? {
