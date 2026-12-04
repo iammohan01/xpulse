@@ -46,8 +46,9 @@ jobs:
             } > keystore.properties
           fi
 
-      - name: Unit tests
-        run: ./gradlew :app:testReleaseUnitTest
+      # With flavors, testReleaseUnitTest is ambiguous: run both variants.
+      - name: Unit tests (rider + dev)
+        run: ./gradlew :app:testRiderReleaseUnitTest :app:testDevReleaseUnitTest
 
       # Two personalities of the same app ship in every release:
       #   rider — the clean build; no CAMERA permission, no developer view
