@@ -560,30 +560,55 @@ the earlier manual probe was wrong), B RE-ROUTE banner, **H chequered flag**
 (not a tick), A/M/S/W draw nothing. Earlier "verified" notes in this file
 predating the sweep are superseded where they conflict.
 
-### Known-open: "Start navigation" shown while Maps is navigating
+### Known-open: "Start navigation" shown while Maps is navigating → now fails loudly (2026-12-05)
 
-Symptom: the in-app NavCard falls back to "Start turn-by-turn in Google
-Maps…" (the `nav == null && preview == null` branch) while a Maps navigation
-notification is visibly posted. Candidate causes, in likelihood order:
+The watchdog from this section is **implemented**; the symptom below is what
+it detects. What now happens instead of silence:
+
+- **Health state** (`Ride.kt`): `lastInboundAt` (stamped only by inbound
+  cluster frames), `lastMapsPostingAt` + volatile `lastMapsLivePostingAt`
+  (stamped only by live Maps postings), and the `listenerSuspect` latch.
+- **Watchdog** (`LinkService.healthCheck`, runs with the 30 s heartbeat):
+  LINKED + 20 s of inbound silence = stale link ("Link gone quiet" log,
+  hollow header dot, ClusterCard shows "No traffic for Ns — the link may be
+  dead" with a Reconnect pill). An active non-arrival route whose listener
+  is unbound, deaf for 16 s (≈2 Maps refresh cycles), or whose Maps
+  notification vanished without a removal callback sets `listenerSuspect`
+  and fires a one-shot system notification on a separate `link-alerts`
+  channel ("Maps mirroring lost").
+- **NavCard**: when `listenerSuspect` is set, the idle "start navigation"
+  copy is replaced by the warning ("Android put the Maps listener to
+  sleep — toggle notification access off and on"), the arrow turns amber
+  with "do not trust this arrow", and a MIRRORING LOST chip shows. The
+  latch clears only when a live posting arrives ("Maps listener recovered").
+- **Self-heal**: `onListenerConnected` pulls the current Maps notification
+  from the shade when nav state is null (Maps won't re-post unchanged
+  wording, so no callback would come), and a mid-route disconnect is logged
+  loudly ("Maps listener lost mid-route") instead of as a routine note.
+- **Dev screen**: a HEALTH section shows link state, last-inbound/last-post
+  ages, and listener verdict — the diagnosis path below in one glance.
+
+Original symptom analysis (kept for the record): the NavCard fell back to
+"Start turn-by-turn…" (`nav == null && preview == null`) while Maps was
+navigating. Causes, in likelihood order:
 
 1. **NotificationListenerService death** (most likely on OxygenOS): Android
-   unbinds the listener (update, process kill, system whim);
-   `onListenerDisconnected` sets `mapsNotificationAccess=false` and postings
-   stop entirely. Existing notifications are only re-read in
-   `onListenerConnected`. Log tell: "Notification access · listener
-   disconnected". User fix: toggle notification access off/on. Durable fix
-   (not yet implemented): watchdog that warns on the NavCard when forwarding
-   is enabled but no posting has arrived while a route was recently active,
-   instead of the misleading "start navigation" copy.
+   unbinds the listener; `onListenerDisconnected` sets
+   `mapsNotificationAccess=false` and postings stop entirely. Log tell:
+   "Notification access · listener disconnected" (now: "Maps listener lost
+   mid-route" / "Maps listener suspect" from the watchdog). User fix:
+   toggle notification access off/on — the NavCard now deep-links there.
 2. **Arrival-hold expiry**: `holdArrivalPage` clears `mapsNavigation` after
-   45 s; if Maps keeps its notification posted without reposting (it reposts
-   only on text change), nothing refills state until the next update.
+   45 s; if Maps keeps its notification posted without reposting, nothing
+   refills state until the next update. The reconnect pull (above) covers
+   the equivalent gap after listener death; this case remains a benign
+   45-second window after a *genuine* arrival.
 3. Cold-start shell postings: a collapsed Maps notification with all-null
    extras returns early without setting the preview.
 
 Diagnosis path: dev screen → MAPS DUMP empty while Maps navigates = cause 1;
 dump populated but "CAPTURED FROM MAPS" blank = state cleared after capture
-(cause 2).
+(cause 2). The HEALTH section now answers this directly.
 
 ### Build flavors
 
