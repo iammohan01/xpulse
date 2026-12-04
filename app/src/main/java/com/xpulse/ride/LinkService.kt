@@ -51,8 +51,26 @@ class LinkService : Service(), TestHooks {
          */
         private const val ARRIVAL_HOLD_MS = 45_000L
 
+        // ----- health watchdog ----------------------------------------------
+        //
+        // The app fails loudly, not silently. While linked, the cluster
+        // streams a status frame about every 0.6 s, so inbound silence for
+        // LINK_QUIET_MS means the link is dead regardless of what the GATT
+        // state machine last said. And while a Maps route is active, two
+        // full Maps refresh cycles (~16 s) without a single posting reaching
+        // us — or no bound listener at all — means mirroring is dead; the
+        // NavCard stops pretending and tells the rider.
+
+        /** Inbound silence beyond this while LINKED marks the link stale. */
+        private const val LINK_QUIET_MS = 20_000L
+
+        /** Maps silence beyond this while a route is active marks the listener suspect. */
+        private const val MAPS_SUSPECT_MS = 16_000L
+
         private const val CHANNEL = "link"
+        private const val CHANNEL_ALERT = "link-alerts"
         private const val NOTIFICATION = 1
+        private const val NOTIFICATION_LISTENER_LOST = 2
 
         fun start(context: Context, mac: String) {
             context.startForegroundService(
@@ -96,6 +114,13 @@ class LinkService : Service(), TestHooks {
 
     private var lastBucket: Char? = null
     private var lastMapsFrame: String? = null
+
+    /** Last Maps posting stamp the watchdog has evaluated a route against. */
+    private var mapsWatchStamp = 0L
+
+    /** The quiet-link and lost-listener alerts each fire once per episode. */
+    private var quietLinkWarned = false
+    private var listenerAlertShown = false
 
     /** Bumped per arrival, so a restore posted by an older arrival cannot fire late. */
     private var arrivalGeneration = 0
@@ -165,6 +190,9 @@ class LinkService : Service(), TestHooks {
         callPage.removeCallbacksAndMessages(null)
         beat.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(receiver) }
+        runCatching {
+            getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_LISTENER_LOST)
+        }
         client.close()
         scanner.stop()
         super.onDestroy()
@@ -460,6 +488,7 @@ class LinkService : Service(), TestHooks {
         stopHeartbeat()
         beat.postDelayed(object : Runnable {
             override fun run() {
+                healthCheck()
                 if (ringingNumber == null && activeCallTick == null) {
                     val nav = Ride.mapsNavigation.value
                     // Arrival and re-route are events, not states to hold:
@@ -484,7 +513,135 @@ class LinkService : Service(), TestHooks {
         }, 30_000L)
     }
 
-    private fun stopHeartbeat() = beat.removeCallbacksAndMessages(null)
+    private fun stopHeartbeat() {
+        beat.removeCallbacksAndMessages(null)
+        mapsWatchStamp = 0L
+        quietLinkWarned = false
+        listenerAlertShown = false
+        Ride.listenerSuspect.value = false
+    }
+
+    /**
+     * Runs inside the heartbeat. Turns the two silent deaths into visible
+     * state and one-shot log lines; the latch in [Ride.listenerSuspect] is
+     * what the NavCard reads, and the listener itself clears it when a live
+     * posting arrives.
+     */
+    private fun healthCheck() {
+        val now = System.currentTimeMillis()
+
+        // 1. The link must carry: the cluster streams a status frame about
+        //    every 0.6 s, so LINKED + inbound silence = a dead link that
+        //    nothing has reported yet.
+        if (Ride.link.value == LinkState.LINKED) {
+            val inbound = Ride.lastInboundAt.value
+            if (inbound > 0 && now - inbound > LINK_QUIET_MS) {
+                if (!quietLinkWarned) {
+                    quietLinkWarned = true
+                    Ride.note(
+                        "Link gone quiet",
+                        "no cluster frame in ${(now - inbound) / 1000}s — the link is dead or the console stopped streaming",
+                    )
+                }
+            } else if (quietLinkWarned) {
+                quietLinkWarned = false
+                Ride.note("Link traffic resumed", "cluster frames are arriving again")
+            }
+        }
+
+        // 2. Maps mirroring must flow: a route we believe is active must be
+        //    fed by a bound listener that keeps receiving Maps' refreshes.
+        val nav = Ride.mapsNavigation.value
+        if (!Ride.mapsNavigationEnabled.value || nav == null) {
+            mapsWatchStamp = 0L
+            return
+        }
+        // The arrival hold is terminal state: Maps has already dismissed its
+        // notification, so silence there is expected, not suspect.
+        if (nav.fields.direction == "H") return
+        if (nav.receivedAtMillis >= mapsWatchStamp) return
+
+        when (val visible = MapsNotificationListener.mapsNotificationVisible()) {
+            null -> {
+                // Granted but unbound: the listener is dead (or access was
+                // revoked). The rider must re-grant; the app cannot self-heal.
+                mapsWatchStamp = nav.receivedAtMillis
+                if (!Ride.listenerSuspect.value) {
+                    Ride.listenerSuspect.value = true
+                    Ride.note(
+                        "Maps listener lost mid-route",
+                        "notification access is granted but the listener is not connected; " +
+                            "no Maps updates will arrive until it re-binds",
+                    )
+                }
+                showListenerLostAlert()
+            }
+
+            true -> {
+                if (now - Ride.lastMapsLivePostingAt > MAPS_SUSPECT_MS) {
+                    // Maps refreshes its posting about every 5–8 s on an
+                    // active route. Two full cycles of silence with the
+                    // notification visibly present means the listener is
+                    // bound but deaf — or Maps has frozen mid-route.
+                    mapsWatchStamp = nav.receivedAtMillis
+                    if (!Ride.listenerSuspect.value) {
+                        Ride.listenerSuspect.value = true
+                        Ride.note(
+                            "Maps listener suspect",
+                            "the Maps notification is visible but no posting has reached us in " +
+                                "${(now - Ride.lastMapsLivePostingAt) / 1000}s; mirroring may be dead",
+                        )
+                    }
+                    showListenerLostAlert()
+                }
+            }
+
+            false -> {
+                // The navigation notification is gone but no removal callback
+                // arrived — either Maps froze or the listener is deaf. Either
+                // way the route we hold is now unverifiable; flag it so the
+                // rider checks the phone instead of trusting a frozen arrow.
+                mapsWatchStamp = nav.receivedAtMillis
+                if (!Ride.listenerSuspect.value) {
+                    Ride.listenerSuspect.value = true
+                    Ride.note(
+                        "Maps listener suspect",
+                        "the Maps notification is no longer visible yet the route was never closed",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * The out-of-app version of the NavCard warning, once per episode, on a
+     * separate low-importance channel so the ongoing link notice keeps its
+     * silence. Tapping it opens the app; the card there carries the fix.
+     */
+    private fun showListenerLostAlert() {
+        if (listenerAlertShown) return
+        listenerAlertShown = true
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(CHANNEL_ALERT) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ALERT, "Mirroring alerts", NotificationManager.IMPORTANCE_DEFAULT)
+                    .apply { setShowBadge(false) }
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this, 2, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notice = Notification.Builder(this, CHANNEL_ALERT)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText("Maps mirroring lost — turn arrows have stopped updating. Tap for the fix.")
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { manager.notify(NOTIFICATION_LISTENER_LOST, notice) }
+            .onFailure { Ride.note("Mirroring alert not shown", it.message ?: "notifications unavailable") }
+    }
 
     private fun batteryPercent(): Int? {
         val status = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
@@ -709,6 +866,7 @@ class LinkService : Service(), TestHooks {
         main.postDelayed({
             if (generation != arrivalGeneration || stopping) return@postDelayed
             lastMapsFrame = null
+            Ride.listenerSuspect.value = false
             Ride.mapsNavigation.value = null
             if (Ride.link.value == LinkState.LINKED) {
                 pushBattery(force = true)

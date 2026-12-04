@@ -7,6 +7,8 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -35,6 +37,18 @@ class MapsNotificationListener : NotificationListenerService() {
                     ?.forEach(listener::processMedia)
             }
         }
+
+        /**
+         * The health watchdog's probe: is a Maps navigation notification in
+         * the shade right now, per the listener's own view? Null means the
+         * listener is not connected, so it has no view at all.
+         */
+        fun mapsNotificationVisible(): Boolean? {
+            val listener = activeListener ?: return null
+            return runCatching {
+                listener.activeNotifications?.any { it.packageName == MAPS_PACKAGE }
+            }.getOrNull()
+        }
     }
 
     private var lastMapsText: String? = null
@@ -46,7 +60,19 @@ class MapsNotificationListener : NotificationListenerService() {
         activeListener = this
         Ride.mapsNotificationAccess.value = true
         Ride.note("Notification access", "listener connected")
-        // Maps may already be navigating when the user grants access.
+        // A reconnect after a suspected death is reported as a recovery; the
+        // suspect latch itself only clears when a live Maps posting arrives.
+        if (Ride.listenerSuspect.value) {
+            Ride.note("Notification access recovered", "listener reconnected after a suspected death")
+        }
+        // If Maps was navigating while the listener was dead, it will not
+        // re-post on its own (the wording is unchanged), so no callback is
+        // coming. Pull the current shade contents ourselves and process the
+        // Maps entry as if it had just posted.
+        val maps = activeNotifications?.firstOrNull { it.packageName == MAPS_PACKAGE }
+        if (maps != null && Ride.mapsNavigation.value == null) {
+            Handler(Looper.getMainLooper()).post { processMaps(maps) }
+        }
         activeNotifications?.forEach { sbn ->
             when {
                 sbn.packageName == MAPS_PACKAGE -> processMaps(sbn)
@@ -58,7 +84,18 @@ class MapsNotificationListener : NotificationListenerService() {
     override fun onListenerDisconnected() {
         if (activeListener === this) activeListener = null
         Ride.mapsNotificationAccess.value = false
-        Ride.note("Notification access", "listener disconnected")
+        // Loud, not silent: a mid-route disconnect is exactly the failure the
+        // rider otherwise only notices when a turn arrow never arrives.
+        if (Ride.mapsNavigation.value != null) {
+            Ride.listenerSuspect.value = true
+            Ride.note(
+                "Maps listener lost mid-route",
+                "Android unbound the notification listener while navigation state was active; " +
+                    "no Maps updates will arrive until it re-binds — toggle notification access if this persists",
+            )
+        } else {
+            Ride.note("Notification access", "listener disconnected")
+        }
         super.onListenerDisconnected()
     }
 
@@ -80,6 +117,7 @@ class MapsNotificationListener : NotificationListenerService() {
     /** Maps dismissed its navigation notification: the route is over. */
     private fun onNavigationEnded() {
         lastMapsText = null
+        Ride.listenerSuspect.value = false
         Ride.mapsNavigation.value = null
         Ride.mapsNotificationPreview.value = null
         Ride.note("Navigation ended", "Maps closed the route; clearing the cluster")
@@ -87,6 +125,14 @@ class MapsNotificationListener : NotificationListenerService() {
     }
 
     private fun processMaps(sbn: StatusBarNotification) {
+        // Any live Maps posting is proof the listener works: clear the
+        // suspect latch the watchdog may have raised, and stamp the fact.
+        Ride.lastMapsPostingAt.value = System.currentTimeMillis()
+        Ride.noteMapsLivePosting()
+        if (Ride.listenerSuspect.value) {
+            Ride.listenerSuspect.value = false
+            Ride.note("Maps listener recovered", "postings are arriving again")
+        }
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()

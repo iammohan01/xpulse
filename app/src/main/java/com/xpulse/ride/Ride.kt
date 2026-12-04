@@ -87,6 +87,35 @@ object Ride {
     val mapsNavigationEnabled = MutableStateFlow(false)
     val mapsNavigation = MutableStateFlow<MapsNavigation?>(null)
     val mapsNotificationPreview = MutableStateFlow<MapsNotificationPreview?>(null)
+
+    // ----- health: the app must fail loudly, never silently -----------------
+    //
+    // The worst failure this app can have is looking fine while doing
+    // nothing. Three timestamps + one latch turn each silent death into
+    // something the UI can show and the log can timestamp. The watchdog in
+    // LinkService owns the verdict; the listener just feeds it facts.
+
+    /** Last time any inbound cluster frame arrived — proof the link carries. */
+    val lastInboundAt = MutableStateFlow(0L)
+
+    /** Last time any Google Maps posting reached the listener. */
+    val lastMapsPostingAt = MutableStateFlow(0L)
+
+    /** The last Maps posting that the listener actually saw arrive live. */
+    @Volatile
+    var lastMapsLivePostingAt: Long = 0L
+        private set
+
+    fun noteMapsLivePosting() {
+        lastMapsLivePostingAt = System.currentTimeMillis()
+    }
+
+    /**
+     * Set while the Maps notification listener is believed dead mid-route
+     * (granted but unbound, or bound but silent through two straight Maps
+     * refreshes). Cleared by the first live posting that arrives.
+     */
+    val listenerSuspect = MutableStateFlow(false)
     val contactsAccess = MutableStateFlow(false)
     val locationAccess = MutableStateFlow(false)
     val cameraAccess = MutableStateFlow(false)
@@ -178,6 +207,7 @@ object Ride {
     fun received(command: Protocol.Console?, bytes: ByteArray) {
         val title = Protocol.describe(bytes)
         Log.d(TAG, "<- $title · ${Protocol.printable(bytes)}")
+        lastInboundAt.value = System.currentTimeMillis()
         watchStatusFrame(bytes)
         archiveUniqueFrame(bytes)
         record(Dir.IN, title, both(bytes))
