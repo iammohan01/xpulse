@@ -10,7 +10,7 @@ onto the bike's TFT cluster over Bluetooth LE — and nothing more:
 
 No servers, no tracking, no ads. The app does **not** hold the `INTERNET`
 permission. ~1.8 MB release APK, four accent themes from the Xpulse 210 paint
-codes.
+codes — the launcher icon swaps to match the accent you pick in Settings.
 
 ## Why it exists
 

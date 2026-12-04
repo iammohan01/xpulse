@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.xpulse.ride.ActiveTrip
 import com.xpulse.ride.Found
 import com.xpulse.ride.FrameLog
@@ -85,6 +86,8 @@ interface Host {
     fun shareTripGpx(fileName: String)
     fun openTripGpx(fileName: String)
     fun simulateNavigation(direction: String, label: String)
+    fun requestCameraAccess()
+    fun shareRenderReports()
     fun scanForTcu()
     fun askPermissions()
     fun openAppSettings()
@@ -210,7 +213,9 @@ private fun PermissionsScreen(host: Host) {
 @Composable
 private fun permissionRows(): List<PermRow> = buildList {
     add(PermRow(android.Manifest.permission.BLUETOOTH_SCAN, "Nearby devices", "Scan for the cluster and keep the connection open", "BLUETOOTH_SCAN · BLUETOOTH_CONNECT"))
-    add(PermRow(android.Manifest.permission.ACCESS_FINE_LOCATION, "Location", "Trip speed and distance from GPS. Never uploaded.", "ACCESS_FINE_LOCATION"))
+    if (com.xpulse.ride.BuildFlags.tripTools) {
+        add(PermRow(android.Manifest.permission.ACCESS_FINE_LOCATION, "Location", "Trip speed and distance from GPS. Never uploaded.", "ACCESS_FINE_LOCATION"))
+    }
     add(PermRow(android.Manifest.permission.READ_PHONE_STATE, "Phone", "Detect when a call rings, is answered or ends", "READ_PHONE_STATE"))
     add(PermRow(android.Manifest.permission.READ_CALL_LOG, "Call logs", "Required for the caller's number. Android withholds it otherwise.", "READ_CALL_LOG"))
     add(PermRow(android.Manifest.permission.ANSWER_PHONE_CALLS, "Answer calls", "Lets the cluster's answer/end controls act on calls.", "ANSWER_PHONE_CALLS"))
@@ -305,6 +310,10 @@ private fun ConsoleCard(device: Found, console: Found?, onClick: () -> Unit) {
 
 private enum class Tab { HOME, TRIPS }
 
+/** Tabs the flavor actually shows: trip recording is dev-only. */
+private val TABS: List<Tab>
+    get() = if (com.xpulse.ride.BuildFlags.tripTools) Tab.entries.toList() else listOf(Tab.HOME)
+
 /**
  * Every maneuver token the cluster knows, as a button on the dev screen.
  * Tapping one runs the real pipeline: build fields → forward → cluster frame.
@@ -318,30 +327,30 @@ private enum class Tab { HOME, TRIPS }
 private data class MockManeuver(val token: String, val label: String, val note: String)
 
 private val MOCK_MANEUVERS: List<MockManeuver> = listOf(
-    MockManeuver("I", "I · Turn left", "verified: left arrow"),
-    MockManeuver("J", "J · Turn right", "verified: right arrow"),
-    MockManeuver("G", "G · Straight ahead", "verified: up arrow"),
-    MockManeuver("C", "C · Slight left", "as mapped in Hero app"),
-    MockManeuver("D", "D · Slight right", "as mapped in Hero app"),
-    MockManeuver("E", "E · Sharp left", "as mapped in Hero app"),
-    MockManeuver("F", "F · Sharp right", "as mapped in Hero app"),
-    MockManeuver("N", "N · Roundabout", "verified: roundabout symbol"),
-    MockManeuver("O", "O · U-turn", "verified: U-turn arrow"),
-    MockManeuver("Q", "Q · Keep left", "verified: fork left"),
-    MockManeuver("R", "R · Keep right", "verified: fork right"),
-    MockManeuver("T", "T · Roundabout left", "verified: roundabout, exit left"),
-    MockManeuver("U", "U · Roundabout back", "verified: roundabout, exit back"),
-    MockManeuver("Y", "Y · Ferry", "verified: ferry pictogram"),
-    MockManeuver("V", "V · Merge", "as mapped in Hero app"),
-    MockManeuver("K", "K · Ramp", "as mapped in Hero app"),
-    MockManeuver("L", "L · Ramp right", "as mapped in Hero app"),
-    MockManeuver("H", "H · Arrived", "verified: arrival tick"),
-    MockManeuver("B", "B · Re-route", "verified: RE-ROUTE banner"),
-    MockManeuver("P", "P · Vehicle pictogram", "verified: car icon"),
-    MockManeuver("A", "A · probe", "no response on cluster"),
-    MockManeuver("M", "M · probe", "no response on cluster"),
-    MockManeuver("S", "S · probe", "no response on cluster"),
-    MockManeuver("W", "W · probe", "no response on cluster"),
+    MockManeuver("I", "I · Turn left", "photo-verified: left arrow"),
+    MockManeuver("J", "J · Turn right", "photo-verified: right arrow"),
+    MockManeuver("G", "G · Straight ahead", "photo-verified: up arrow"),
+    MockManeuver("C", "C · Slight left", "photo-verified: slight left arrow"),
+    MockManeuver("D", "D · Slight right", "photo-verified: slight right arrow"),
+    MockManeuver("E", "E · Sharp left", "photo-verified: sharp left arrow"),
+    MockManeuver("F", "F · Sharp right", "photo-verified: sharp right arrow"),
+    MockManeuver("N", "N · Roundabout", "photo-verified: roundabout, exit count"),
+    MockManeuver("O", "O · U-turn left", "photo-verified: left U-turn arrow"),
+    MockManeuver("P", "P · U-turn right", "photo-verified: right U-turn arrow"),
+    MockManeuver("Q", "Q · Keep left", "photo-verified: fork left"),
+    MockManeuver("R", "R · Keep right", "photo-verified: fork right"),
+    MockManeuver("T", "T · Car pictogram", "photo-verified: car on ramp (NOT a roundabout)"),
+    MockManeuver("U", "U · Roundabout back", "photo-verified: roundabout, exit back"),
+    MockManeuver("Y", "Y · Ferry", "photo-verified: ferry pictogram"),
+    MockManeuver("V", "V · Merge", "photo-verified: merge arrow"),
+    MockManeuver("K", "K · Ramp left", "photo-verified: ramp/exit fork left"),
+    MockManeuver("L", "L · Ramp right", "photo-verified: ramp/exit fork right"),
+    MockManeuver("H", "H · Arrived", "photo-verified: chequered flag"),
+    MockManeuver("B", "B · Re-route", "photo-verified: RE-ROUTE banner"),
+    MockManeuver("A", "A · probe", "photo-verified: draws nothing"),
+    MockManeuver("M", "M · probe", "photo-verified: draws nothing"),
+    MockManeuver("S", "S · probe", "photo-verified: draws nothing"),
+    MockManeuver("W", "W · probe", "photo-verified: draws nothing"),
 )
 
 @Composable
@@ -359,12 +368,14 @@ private fun RideScreen(host: Host) {
     }
 
     when {
-        devOpen -> DevScreen(host) { devOpen = false }
+        devOpen && com.xpulse.ride.BuildFlags.devTools -> DevScreen(host) { devOpen = false }
         settingsOpen -> SettingsScreen(host, onBack = { settingsOpen = false }, onDev = {
             settingsOpen = false
             devOpen = true
         })
         else -> {
+            val tabs = TABS
+            if (tab !in tabs) tab = tabs.first()
             Column(Modifier.fillMaxSize()) {
                 RideBar(onSettings = { settingsOpen = true })
                 Box(Modifier.weight(1f)) {
@@ -373,7 +384,9 @@ private fun RideScreen(host: Host) {
                         Tab.TRIPS -> TripsScreen(host)
                     }
                 }
-                BottomBar(tab) { tab = it }
+                if (tabs.size > 1) {
+                    BottomBar(tab) { tab = it }
+                }
             }
         }
     }
@@ -443,6 +456,7 @@ private fun RideHome(host: Host) {
     val trip by Ride.activeTrip.collectAsState()
     val recording by Ride.tripRecording.collectAsState()
     val locationAccess by Ride.locationAccess.collectAsState()
+    val tripTools = com.xpulse.ride.BuildFlags.tripTools
 
     Column(Modifier.fillMaxSize()) {
         Column(
@@ -456,7 +470,9 @@ private fun RideHome(host: Host) {
             // The bike is the prerequisite for everything: it leads.
             ClusterCard(console?.name, link, host)
 
-            TripCard(trip, recording, locationAccess, host)
+            if (tripTools) {
+                TripCard(trip, recording, locationAccess, host)
+            }
 
             NavCard(nav, navPreview?.title, mapsEnabled, mapsAccess, host)
         }
@@ -631,10 +647,12 @@ private fun SettingsScreen(host: Host, onBack: () -> Unit, onDev: () -> Unit) {
                 if (!contactsAccess) {
                     Outline("Caller names from Contacts", height = 46) { host.requestContactsAccess() }
                 }
-                if (!locationAccess) {
+                if (com.xpulse.ride.BuildFlags.tripTools && !locationAccess) {
                     Outline("Allow location for trips", height = 46) { host.requestLocationAccess() }
                 }
-                if (mapsAccess && contactsAccess && locationAccess) {
+                if (mapsAccess && contactsAccess &&
+                    (locationAccess || !com.xpulse.ride.BuildFlags.tripTools)
+                ) {
                     Text(
                         "All optional access granted.",
                         color = Ink.Faint, fontSize = 12.sp, lineHeight = 17.sp,
@@ -642,13 +660,15 @@ private fun SettingsScreen(host: Host, onBack: () -> Unit, onDev: () -> Unit) {
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionLabel("DEVELOPER")
-                Panel {
-                    ToggleRow("Developer view (Maps → cluster)", Glyphs.Share, devView, false) { host.setDevView(it) }
-                }
-                if (devView) {
-                    Outline("Open developer view", height = 46) { onDev() }
+            if (com.xpulse.ride.BuildFlags.devTools) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionLabel("DEVELOPER")
+                    Panel {
+                        ToggleRow("Developer view (Maps → cluster)", Glyphs.Share, devView, false) { host.setDevView(it) }
+                    }
+                    if (devView) {
+                        Outline("Open developer view", height = 46) { onDev() }
+                    }
                 }
             }
 
@@ -669,6 +689,59 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
     val link by Ride.link.collectAsState()
     val statusVariants by Ride.statusVariants.collectAsState()
     val uniqueFrames by Ride.uniqueFrames.collectAsState()
+    val mapsDump by Ride.mapsDump.collectAsState()
+    val renderObservations by Ride.renderObservations.collectAsState()
+    val cameraAccess by Ride.cameraAccess.collectAsState()
+    val context = LocalContext.current
+    val clusterCamera = remember { ClusterCamera(context) }
+    var sawToken by remember { mutableStateOf<MockManeuver?>(null) }
+    var sawText by remember { mutableStateOf("") }
+    var sawPhoto by remember { mutableStateOf<String?>(null) }
+    var sweepRunning by remember { mutableStateOf(false) }
+    var sweepIndex by remember { mutableStateOf(-1) }
+    var sweepTotal by remember { mutableStateOf(0) }
+
+    // The auto sweep walks every maneuver: send the token, give the cluster a
+    // moment to draw it, photograph the result, annotate, move on. Cancelling
+    // is just flipping the flag — the next tick stops itself.
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    fun stepAutoReport() {
+        if (!sweepRunning) return
+        if (sweepIndex >= MOCK_MANEUVERS.size) {
+            sweepRunning = false
+            Ride.note("Auto render report done", "${Ride.renderObservations.value.size} tokens captured — share the report")
+            return
+        }
+        val m = MOCK_MANEUVERS[sweepIndex]
+        host.simulateNavigation(m.token, m.label)
+        // 900 ms: the cluster's page transition needs a beat before the shot.
+        mainHandler.postDelayed({
+            if (!sweepRunning) return@postDelayed
+            clusterCamera.snap("${m.token}-${m.label.substringAfter("· ").replace(" ", "_")}") { photo ->
+                Ride.recordRenderObservation(
+                    m.token, m.label, m.note, photo,
+                    Ride.mapsNavigation.value?.fields?.let { Protocol.hex(Protocol.navigation(it, extended = true)) },
+                )
+                sweepIndex++
+                stepAutoReport()
+            }
+        }, 900)
+    }
+
+    fun startAutoReport() {
+        if (sweepRunning || !cameraAccess) return
+        if (!clusterCamera.bound) {
+            Ride.note("Auto render report", "camera is not ready yet — wait for the preview")
+            return
+        }
+        sweepRunning = true
+        sweepTotal = MOCK_MANEUVERS.size
+        sweepIndex = 0
+        Ride.renderObservations.value = emptyList()
+        Ride.note("Auto render report", "sweeping ${MOCK_MANEUVERS.size} tokens — keep the cluster framed")
+        stepAutoReport()
+    }
 
     Column(Modifier.fillMaxSize()) {
         AppBar(
@@ -738,9 +811,51 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
             Panel {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Sends a fake Maps maneuver through the real pipeline, as if it came from the notification.",
+                        "Sends a fake Maps maneuver through the real pipeline, as if it came from the notification. Point the preview at the cluster: tapping a row's camera button sends the token AND shoots a photo of what the cluster draws in the same instant. Tap a photo-less row to attach words instead, then share the whole batch.",
                         color = Ink.Dim, fontSize = 12.sp, lineHeight = 17.sp,
                     )
+
+                    if (com.xpulse.ride.BuildFlags.cameraTools && cameraAccess) {
+                        ClusterCameraPreview(
+                            clusterCamera,
+                            Modifier.fillMaxWidth().height(180.dp),
+                        )
+                        if (sweepRunning) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                StatusChip(
+                                    "SWEEP ${sweepIndex.coerceAtMost(sweepTotal)}/$sweepTotal",
+                                    Ink.accent,
+                                )
+                                Box(Modifier.weight(1f)) {
+                                    Outline("Stop sweep", height = 40) {
+                                        sweepRunning = false
+                                        Ride.note("Auto render report stopped", "$sweepIndex of $sweepTotal captured")
+                                    }
+                                }
+                            }
+                        } else {
+                            Filled("Auto report: sweep all ${MOCK_MANEUVERS.size} maneuvers", height = 46) { startAutoReport() }
+                            val reportDir = java.io.File(context.filesDir, "reports")
+                            val stored = reportDir.listFiles()?.size ?: 0
+                            if (stored > 0) {
+                                Text(
+                                    "$stored photo${if (stored == 1) "" else "s"} stored on device · files/reports/",
+                                    color = Ink.Faint, fontFamily = Mono, fontSize = 11.sp,
+                                )
+                                Outline("Clear report photos", height = 40) {
+                                    reportDir.listFiles()?.forEach { it.delete() }
+                                    Ride.note("Report photos cleared", "sequence restarts at 001")
+                                }
+                            }
+                        }
+                    } else if (com.xpulse.ride.BuildFlags.cameraTools) {
+                        Outline("Allow in-app camera for render reports", height = 46) { host.requestCameraAccess() }
+                    }
+
                     MOCK_MANEUVERS.forEach { m ->
                         Row(
                             modifier = Modifier
@@ -753,8 +868,129 @@ private fun DevScreen(host: Host, onBack: () -> Unit) {
                                 Text(m.label, color = Ink.Text, fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Text(m.note, color = Ink.Faint, fontSize = 11.sp)
                             }
+                            if (com.xpulse.ride.BuildFlags.cameraTools) {
+                                Box(
+                                    Modifier
+                                        .clickable(enabled = cameraAccess) {
+                                            host.simulateNavigation(m.token, m.label)
+                                            clusterCamera.snap("render-${m.token}") { photo ->
+                                                sawToken = m
+                                                sawText = ""
+                                                sawPhoto = photo
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Glyph(
+                                        Glyphs.Camera, if (cameraAccess) Ink.accent else Ink.Faint,
+                                        size = 18.dp, description = "Send and photograph",
+                                    )
+                                }
+                            }
                             Text("SEND", color = Ink.accent, fontFamily = Mono, fontSize = LabelSize, letterSpacing = 1.sp)
                         }
+                    }
+
+                    if (renderObservations.isNotEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.Hair))
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "OBSERVED · ${renderObservations.size}",
+                                color = Ink.Faint, fontFamily = Mono, fontSize = LabelSize, letterSpacing = 1.sp,
+                            )
+                            renderObservations.forEach { o ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "${o.token} → ${o.saw.ifBlank { "(photo)" }}${o.photo?.let { " · 📷" } ?: ""}",
+                                        color = Ink.Dim, fontFamily = Mono, fontSize = MonoSmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(Modifier.weight(1f)) {
+                                    Filled("Save report (${renderObservations.size})", height = 42) {
+                                        Ride.confirmRenderReport()
+                                    }
+                                }
+                                Box(Modifier.weight(1f)) {
+                                    Outline("Clear", height = 42) { Ride.renderObservations.value = emptyList() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            sawToken?.let { m ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Ink.Raised, RoundedCornerShape(12.dp))
+                        .border(1.dp, Ink.Line, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            buildString {
+                                append("What did the cluster show for ${m.token} · ${m.label.substringAfter("· ").trim()}?")
+                                if (sawPhoto != null) append(" (photo attached)")
+                            },
+                            color = Ink.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        ReportField(sawText) { sawText = it.take(80) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                Filled("Save observation", height = 42) {
+                                    if (sawText.isNotBlank() || sawPhoto != null) {
+                                        Ride.recordRenderObservation(
+                                            m.token, m.label, sawText, sawPhoto,
+                                            Protocol.hex(Protocol.navigation(Ride.mapsNavigation.value?.fields ?: Protocol.NavigationFields(), extended = true)),
+                                        )
+                                        sawToken = null
+                                        sawText = ""
+                                        sawPhoto = null
+                                    }
+                                }
+                            }
+                            Box(Modifier.weight(1f)) {
+                                Outline("Cancel", height = 42) { sawToken = null; sawPhoto = null }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SectionLabel("MAPS DUMP · ${mapsDump.size} THIS SESSION")
+            Panel {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Every distinct Maps notification posting, in order, parseable or not. The permanent copy is maps-dump.log — share the ride log to export it; each line is timestamp, outcome, title, text, bigText, subText, ready to paste into a parser test.",
+                        color = Ink.Dim, fontSize = 12.sp, lineHeight = 17.sp,
+                    )
+                    if (mapsDump.isEmpty()) {
+                        Text("Nothing yet — start navigation in Google Maps.", color = Ink.Faint, fontSize = 11.sp)
+                    }
+                    mapsDump.takeLast(15).reversed().forEach { e ->
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                "${FrameLog.stamp(e.at)} ${e.outcome}${if (e.count > 1) " ×${e.count}" else ""}",
+                                color = if (e.outcome.startsWith("parsed")) Ink.Text else Ink.Faint,
+                                fontFamily = Mono, fontSize = MonoSmall,
+                            )
+                            val line = listOf(e.title, e.text, e.bigText, e.subText)
+                                .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+                            Text(line.take(160), color = Ink.Dim, fontFamily = Mono, fontSize = 11.sp, lineHeight = 15.sp)
+                        }
+                    }
+                    if (mapsDump.size > 15) {
+                        Text(
+                            "…and ${mapsDump.size - 15} older. Everything is in maps-dump.log — share the ride log.",
+                            color = Ink.Faint, fontSize = 11.sp,
+                        )
                     }
                 }
             }
@@ -1030,6 +1266,28 @@ private fun gpxSummary(file: java.io.File): String {
 }
 
 @Composable
+private fun ReportField(value: String, onChange: (String) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Ink.Panel, RoundedCornerShape(10.dp))
+            .border(1.dp, Ink.Line, RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Saw", color = Ink.Faint, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = Ink.Text, fontFamily = Mono, fontSize = 15.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Ink.accent),
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
 private fun NameField(value: String, onChange: (String) -> Unit) {
     Row(
         Modifier
@@ -1128,11 +1386,11 @@ private fun formatDuration(seconds: Long): String =
     "%d:%02d".format(seconds / 60, seconds % 60)
 
 private fun navigationArrow(token: String?): Pair<String, String>? = when (token) {
-    "H" -> "✓" to "Arrived"
+    "H" -> "🏁" to "Arrived"
     "N" -> "⟳" to "Roundabout"
-    "T" -> "⟲" to "Roundabout, exit left"
+    "T" -> "🚗" to "Car pictogram"
     "U" -> "⟳" to "Roundabout, exit back"
-    "O" -> "↶" to "U-turn"
+    "O" -> "↶" to "U-turn left"
     "B" -> "!" to "Re-route"
     "E" -> "↙" to "Sharp left"
     "F" -> "↘" to "Sharp right"
@@ -1143,7 +1401,7 @@ private fun navigationArrow(token: String?): Pair<String, String>? = when (token
     "V" -> "⇢" to "Merge"
     "K" -> "↑" to "Ramp"
     "L" -> "↗" to "Ramp right"
-    "P" -> "⛴" to "Ferry"
+    "P" -> "↷" to "U-turn right"
     "Y" -> "⛴" to "Ferry"
     "I" -> "←" to "Turn left"
     "J" -> "→" to "Turn right"

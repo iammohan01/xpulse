@@ -14,12 +14,19 @@ import androidx.compose.ui.unit.sp
  * whispers.
  */
 
-/** The accents a rider can pick. [id] is what gets persisted. */
-enum class Accent(val id: String, val label: String, val color: Color, val onAccent: Color) {
-    MONO("mono", "Glacier White", Color(0xFFE8E8E8), Color(0xFF0A0A0A)),
-    RED("red", "Wild Red", Color(0xFFE5484D), Color(0xFF140505)),
-    AZURE("azure", "Azure Blue", Color(0xFF5B8DEF), Color(0xFF050914)),
-    SILVER("silver", "Alpine Silver", Color(0xFFAEB6BF), Color(0xFF0B0D0F));
+/** The accents a rider can pick. [id] is what gets persisted; [alias] is the
+ *  launcher activity-alias that carries the matching icon. */
+enum class Accent(
+    val id: String,
+    val label: String,
+    val color: Color,
+    val onAccent: Color,
+    val alias: String,
+) {
+    MONO("mono", "Glacier White", Color(0xFFE8E8E8), Color(0xFF0A0A0A), "com.xpulse.ride.LauncherMono"),
+    RED("red", "Wild Red", Color(0xFFE5484D), Color(0xFF140505), "com.xpulse.ride.LauncherRed"),
+    AZURE("azure", "Azure Blue", Color(0xFF5B8DEF), Color(0xFF050914), "com.xpulse.ride.LauncherAzure"),
+    SILVER("silver", "Alpine Silver", Color(0xFFAEB6BF), Color(0xFF0B0D0F), "com.xpulse.ride.LauncherSilver");
 
     companion object {
         fun byId(id: String?): Accent = entries.firstOrNull { it.id == id } ?: MONO

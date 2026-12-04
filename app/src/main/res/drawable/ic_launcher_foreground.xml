@@ -10,11 +10,11 @@
     <group android:scaleX="0.12890625" android:scaleY="0.12890625"
         android:translateX="21" android:translateY="21">
         <path
-            android:fillColor="#5B8DEF"
+            android:fillColor="@color/xpulse_azure"
             android:fillType="evenOdd"
             android:pathData="M232,158 L276,214 L354,170 L434,162 L280,248 L276,344 L248,308 Z M314,196 L352,176 L396,169 L356,181 Z" />
         <path
-            android:fillColor="#5B8DEF"
+            android:fillColor="@color/xpulse_azure"
             android:fillType="evenOdd"
             android:pathData="M78,354 L106,322 L103,329 L236,244 L239,274 Z M114,328 L194,274 L196,278 L112,332 Z" />
     </group>
